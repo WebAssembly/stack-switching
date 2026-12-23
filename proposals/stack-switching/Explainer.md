@@ -1155,7 +1155,7 @@ H^ea ::=
 * `S; F; (prompt{hdl1* (on ea switch) hdl2*} H^ea[v^n (ref.cont ca) (switch $ct ea)] end) --> S''; F; prompt{hdl1* (on ea switch) hdl2*} E[v^n (ref.cont |S.conts|)] end`
   - iff  `S.conts[ca] = E`
   - and `(on ea switch) notin hdl1*`
-  - and `$ct ~~ cont [t1^n (ref $ct2)] -> [t2*]`
+  - and `$ct ~~ cont [t1^n (ref null? $ct2)] -> [t2*]`
   - and `S' = S with conts[ca] = epsilon`
   - and `S'' = S' with conts += H^ea`
 
