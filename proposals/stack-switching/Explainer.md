@@ -798,7 +798,7 @@ The overall function is then defined as follows:
       ;; $generator returned: no more data
       (return)
     )
-    ;; Generator suspended, stack now contains [i32 (ref $ct0)]
+    ;; Generator suspended, stack now contains [i32 (ref $ct1)]
     ;; Save continuation to resume it in next iteration
     (local.set $c1)
     ;; Stack now contains the i32 value yielded by $generator
@@ -1001,7 +1001,7 @@ This abbreviation will be formalised with an auxiliary function or other means i
     - and `(hdl : t2*)*`
 
 - `hdl = (on <taguse> <labelidx>) | (on <taguse> switch)`
-  - Handlers attached to `resume` and `resume_throw`, handling control tags for `suspend` and `switch`, respectively.
+  - Handlers attached to `resume`, `resume_throw`, and `resume_throw_ref`, handling control tags for `suspend` and `switch`.
   - `(on tu $l) : t*`
     - iff `tu : [t1*] -> [t2*]`
     - and `C.labels[$l] = [t1'* (ref null? $ct)]`
@@ -1014,7 +1014,7 @@ This abbreviation will be formalised with an auxiliary function or other means i
 - `suspend <taguse>`
   - Use a control tag to suspend the current computation.
   - `suspend tu : [t1*] -> [t2*]`
-    - iff `tu : func [t1*] -> [t2*]`
+    - iff `tu : [t1*] -> [t2*]`
 
 - `switch <typeidx> <taguse>`
   - Switch to executing a given continuation directly, suspending the current execution.
@@ -1116,7 +1116,7 @@ H^ea ::=
 
 * `S; F; (ref.null t) (resume_throw $ct $e hdl*)  -->  S; F; trap`
 
-* `S; F; v^m (ref.cont ca) (resume_throw $ct $e hdl*)  -->  S'; F; (ref.exn |S.exns|) (ref.const ca) (resume_throw_ref $ct hdl*)`
+* `S; F; v^m (ref.cont ca) (resume_throw $ct $e hdl*)  -->  S'; F; (ref.exn |S.exns|) (ref.cont ca) (resume_throw_ref $ct hdl*)`
   - iff `ta = F.module.tags[$e]`
   - and `S.tags[ta].type ~~ [t1^m] -> [t2*]`
   - and `S' = S with exns += {S.tags[ta], v^m}`
@@ -1154,7 +1154,7 @@ H^ea ::=
 
 * `S; F; (prompt{hdl1* (on ea switch) hdl2*} H^ea[v^n (ref.cont ca) (switch $ct ea)] end) --> S''; F; prompt{hdl1* (on ea switch) hdl2*} E[v^n (ref.cont |S.conts|)] end`
   - iff  `S.conts[ca] = E`
-  - and `(on switch ea) notin hdl1*`
+  - and `(on ea switch) notin hdl1*`
   - and `$ct ~~ cont [t1^n (ref $ct2)] -> [t2*]`
   - and `S' = S with conts[ca] = epsilon`
   - and `S'' = S' with conts += H^ea`
@@ -1182,7 +1182,7 @@ The opcode for heap types is encoded as an `s33`.
 
 #### Instructions
 
-We use the use the opcode space `0xe0-0xe6` for the seven new instructions.
+We use the opcode space `0xe0-0xe6` for the seven new instructions.
 
 | Opcode | Instruction              | Immediates |
 | ------ | ------------------------ | ---------- |
