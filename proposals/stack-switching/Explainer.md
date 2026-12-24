@@ -950,25 +950,25 @@ We also introduce tag uses, which can be either tag indices or tag addresses:
 
 ### Instructions
 
-The new instructions and their validation rules are as follows. To simplify the presentation, we write this:
+The new instructions and their validation rules are as follows. To simplify the presentation, we often write
 
 ```
 C.types[$ct] ~~ cont [t1*] -> [t2*]
 ```
 
-where we really mean this:
+as an abbreviation for:
 
 ```
 C.types[$ct] ~~ cont $ft
 C.types[$ft] ~~ func [t1*] -> [t2*]
 ```
 
-This abbreviation will be formalised with an auxiliary function or other means in the spec.
+This abbreviation may be formalised with an auxiliary function or other means in the spec.
 
 - `cont.new <typeidx>`
   - Create a new continuation from a given typed funcref.
   - `cont.new $ct : [(ref null $ft)] -> [(ref $ct)]`
-    - iff `C.types[$ct] ~~ cont [t1*] -> [t2*]`
+    - iff `C.types[$ct] ~~ cont $ft`
 
 - `cont.bind <typeidx> <typeidx>`
   - Partially apply a continuation.
