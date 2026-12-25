@@ -928,10 +928,9 @@ addresses in the run-time store.
 | Exception    | —            | `ea`          | —                      |
 
 Continuations and exceptions are created at run time and have no
-module index space of their own. In the [generator example](#generators),
-`$c` names a local holding a continuation reference. We write
-`$ft` and `$ct` for type indices denoting function and continuation
-types, respectively, and `$l` for a label index.
+module index space of their own. We write `$ft` and `$ct` for type
+indices denoting function and continuation types, respectively, and
+`$l` for a label index.
 
 Each exception has its own address `ea`. Several exceptions can share
 the same tag address `ta`.
