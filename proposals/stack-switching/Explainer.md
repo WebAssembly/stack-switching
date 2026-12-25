@@ -328,8 +328,8 @@ picking the next task to resume in two different circumstances: a) if
 the most recent task suspended itself, and b) if it simply ran to
 completion and returned. However, notice that this asymmetric approach
 requires two stack switches in order to change execution from one task
-to another: first when suspending from the a task to the event loop,
-and second when the event loop resumes the next task.
+to another: first when suspending from a task to the event loop, and
+second when the event loop resumes the next task.
 
 Our proposal provides a mechanism to optimise the particular pattern
 shown here, where suspending one continuation is followed by a handler
@@ -438,7 +438,7 @@ calls a separate function `$yield_to_next`. The scheduling logic picks
 the next task `$next_task` and switches directly to it. Here, the
 target continuation (i.e., `$next_task` in `$yield_to_next`) receives
 the suspended current continuation (i.e., the one that just called
-`$switch_to_next`) as an argument. The payload passing mechanism used
+`$yield_to_next`) as an argument. The payload passing mechanism used
 for integer values in the generator example is now used to pass
 continuation references. The task that we switched to is now
 responsible for enqueuing the previous continuation (i.e., the one
@@ -690,8 +690,8 @@ The `cont.bind` instruction binds a prefix of its arguments of type
 `t1*` to a suspended continuation of type `$ct1`, yielding a modified
 suspended continuation of type `$ct2`. The `cont.bind` instruction
 also consumes its continuation argument, and yields a new continuation
-that can be supplied to `resume`,`resume_throw`, `switch` or
-`cont.bind`.
+that can be supplied to `resume`,`resume_throw`, `resume_throw_ref`,
+`switch` or `cont.bind`.
 
 ### Continuation lifetime
 
@@ -775,7 +775,7 @@ behave as follows, choosing between resetting or decrementing `$i`:
 In the producer, we add logic to select the value of the flag, and
 pass it to the generator continuation on `resume`. However, this poses
 a challenge: the continuation created with `(cont.new $ct0 (ref.func
-$generator)))` has the same type as before: a continuation type with
+$generator))` has the same type as before: a continuation type with
 no parameter or return types. In contrast, the type of the
 continuation received in a handler block for tag `$gen` expects an
 `i32` due to the result type we added to `$gen`. This means that the
@@ -930,14 +930,14 @@ branches within a block each produce a continuation with the same type.
 
 ### One-shot continuations
 
-Continuations in the current proposal are single-shot (aka linear),
-meaning that they should be invoked exactly once. A continuation can
+Continuations in the current proposal are single-shot (aka affine),
+meaning that they should be invoked at most once. A continuation can
 be invoked either by resuming it (with `resume`); by aborting it (with
-`resume_throw`); or by switching to it (with `switch`). An attempt to
-invoke a continuation more than once results in a trap. Some
-applications such as backtracking, probabilistic programming, and
-process duplication exploit multi-shot continuations, but none of our
-critical use-cases requires multi-shot continuations.
+`resume_throw` or `resume_throw_ref`); or by switching to it (with
+`switch`). An attempt to invoke a continuation more than once results
+in a trap. Some applications such as backtracking, probabilistic
+programming, and process duplication exploit multi-shot continuations,
+but none of our critical use-cases requires multi-shot continuations.
 
 ## Specification changes
 
@@ -969,7 +969,7 @@ the same tag address `ta`.
 We extend the structure of composite types and heap types as follows.
 
 - `cont <typeidx>` is a new form of composite type
-  - `(cont $ft) ok` iff `$ft ok` and `$ft = [t1*] -> [t2*]`
+  - `(cont $ft) ok` iff `$ft ok` and `C.types[$ft] ~~ func [t1*] -> [t2*]`
 
 We add two new continuation heap types and their subtyping hierarchy:
 - `heaptypes ::= ... | cont | nocont`
@@ -980,7 +980,7 @@ We add two new continuation heap types and their subtyping hierarchy:
 
 We change the wellformedness condition for tag types to be more liberal, i.e.
 
-- `(tag $t (type $ft)) ok` iff `$ft ok` and `$ft = [t1*] -> [t2*]`
+- `(tag $t (type $ft)) ok` iff `$ft ok` and `C.types[$ft] ~~ func [t1*] -> [t2*]`
 
 In other words, the return type of tag types is allowed to be non-empty.
 
@@ -1048,7 +1048,7 @@ This abbreviation may be formalised with an auxiliary function or other means in
     - iff `C.types[$ct] ~~ cont [t1*] -> [t2*]`
     - and `hdl* : [t2*]`
 
-- `hdl = (on <taguse> <labelidx>) | (on <taguse> switch)`
+- `hdl ::= (on <taguse> <labelidx>) | (on <taguse> switch)`
   - Handlers attached to `resume`, `resume_throw`, and `resume_throw_ref`, handling control tags for `suspend` and `switch`.
   - `hdl* : [t*]` iff `(hdl : [t*])*`
   - `(on tu $l) : [t*]`
@@ -1108,13 +1108,13 @@ of event, even if they use the correct tag.
 * `(ref.cont ca)` represents a continuation value, where `ca` is a *continuation address* indexing into the store's `conts` component
   - `ref.cont ca : [] -> [(ref $ct)]`
     - iff `S.conts[ca] = epsilon \/ S.conts[ca] = E`
-      + iff `E[val^n] : t2*`
+      + iff `E[val^n] : [t2*]`
       + and `(val : t1)^n`
     - and `$ct ~~ cont $ft`
-    - and `$ft ~~ [t1^n] -> [t2*]`
+    - and `$ft ~~ func [t1^n] -> [t2*]`
 
 * `(prompt{<hdl>*} <instr>* end)` represents an active handler
-  - `(prompt{hdl*}? instr* end) : [] -> [t*]`
+  - `(prompt{hdl*} instr* end) : [] -> [t*]`
     - iff `instr* : [] -> [t*]` in the empty context
     - and `hdl* : [t*]`
 
@@ -1126,7 +1126,7 @@ H^ta ::=
   val* H^ta instr*
   label_n{instr*} H^ta end
   frame_n{F} H^ta end
-  catch{...} H^ta end
+  handler_n{catch*} H^ta end
   prompt{hdl*} H^ta end   (iff ta notin hdl*)
 ```
 
@@ -1168,8 +1168,8 @@ H^ta ::=
 
 * `S; F; v^m (ref.cont ca) (resume_throw $ct $t hdl*)  -->  S'; F; (ref.exn |S.exns|) (ref.cont ca) (resume_throw_ref $ct hdl*)`
   - iff `ta = F.module.tags[$t]`
-  - and `S.tags[ta].type ~~ [t1^m] -> [t2*]`
-  - and `S' = S with exns += {S.tags[ta], v^m}`
+  - and `S.tags[ta].type ~~ func [t1^m] -> [t2*]`
+  - and `S' = S with exns += {ta, v^m}`
 
 * `S; F; (ref.null t) (resume_throw_ref $ct hdl*)  -->  S; F; trap`
 
@@ -1191,7 +1191,7 @@ H^ta ::=
 
 * `S; F; (prompt{hdl1* (on ta $l) hdl2*} H^ta[v^n (suspend ta)] end)  --> S'; F; v^n (ref.cont |S.conts|) (br $l)`
   - iff `forall $l', (on ta $l') notin hdl1*`
-  - and `S.tags[ta].type ~~ [t1^n] -> [t2^m]`
+  - and `S.tags[ta].type ~~ func [t1^n] -> [t2^m]`
   - and `S' = S with conts += (H^ta : m)`
 
 * `S; F; (switch $ct $t) --> S; F; (switch $ct ta)`
@@ -1234,20 +1234,20 @@ The opcode for heap types is encoded as an `s33`.
 
 We use the opcode space `0xe0-0xe6` for the seven new instructions.
 
-| Opcode | Instruction              | Immediates |
-| ------ | ------------------------ | ---------- |
-| 0xe0   | `cont.new $ct`           | `$ct : u32` |
-| 0xe1   | `cont.bind $ct1 $ct2`    | `$ct1 : u32`, `$ct2 : u32` |
-| 0xe2   | `suspend $t`             | `$t : u32` |
-| 0xe3   | `resume $ct hdl*` | `$ct : u32` (for hdl see below) |
-| 0xe4   | `resume_throw $ct $t hdl*` | `$ct : u32`, `$t : u32` (for hdl see below) |
-| 0xe5   | `resume_throw_ref $ct hdl*` | `$ct : u32` (for hdl see below) |
-| 0xe6   | `switch $ct1 $t`          | `$ct1 : u32`, `$t : u32` |
+| Opcode | Instruction                 | Immediates |
+| ------ | --------------------------- | ---------- |
+| 0xe0   | `cont.new $ct`              | `$ct : u32` |
+| 0xe1   | `cont.bind $ct1 $ct2`       | `$ct1 : u32`, `$ct2 : u32` |
+| 0xe2   | `suspend $t`                | `$t : u32` |
+| 0xe3   | `resume $ct hdl*`           | `$ct : u32`, `hdl* : vec(hdl)` |
+| 0xe4   | `resume_throw $ct $t hdl*`  | `$ct : u32`, `$t : u32`, `hdl* : vec(hdl)` |
+| 0xe5   | `resume_throw_ref $ct hdl*` | `$ct : u32`, `hdl* : vec(hdl)` |
+| 0xe6   | `switch $ct1 $t`            | `$ct1 : u32`, `$t : u32` |
 
 In the cases of `resume`, `resume_throw`, and `resume_throw_ref` we use a
 leading byte to indicate the shape of `hdl` as follows.
 
-| Opcode | On clause shape | Immediates |
-| ------ | --------------- | ---------- |
-| 0x00   | `(on $t $l)`    | `$t : u32`, `$l : u32` |
+| Opcode | On clause shape  | Immediates |
+| ------ | ---------------- | ---------- |
+| 0x00   | `(on $t $l)`     | `$t : u32`, `$l : u32` |
 | 0x01   | `(on $t switch)` | `$t : u32` |
