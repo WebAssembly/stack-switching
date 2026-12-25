@@ -564,15 +564,15 @@ control is subsequently suspended again.
   resume $ct hdl* : [t1* (ref null $ct)] -> [t2*]
   where:
   - $ct = cont [t1*] -> [t2*]
-  - (hdl : t2*)*
+  - hdl* : [t2*]
 ```
 
 The `resume` instruction is parameterised by a continuation type and a
-handler dispatch table `hdl*`. The premise `(hdl : t2*)*` means that
-each entry must be valid for the result types of the resumed
-continuation. The same premise applies to `resume_throw` and
-`resume_throw_ref`. We write `t*` for these result types in the two
-handler rules below.
+handler dispatch table `hdl*`. The premise `hdl* : [t2*]` means that
+every handler in the table is checked against the resumed
+continuation's result type `[t2*]`. The same premise applies to
+`resume_throw` and `resume_throw_ref`. We write `[t*]` for this
+result type in the two handler rules below.
 
 A handler of the form `(on $t $l)` handles `suspend $t` by branching
 to `$l`. The label receives the tag's arguments followed by a reference
@@ -580,7 +580,7 @@ to the suspended continuation. This continuation takes the tag's
 results as arguments and returns values of types `t*`.
 
 ```wast
-  (on $t $l) : t*
+  (on $t $l) : [t*]
   where:
   - $t : [t1*] -> [t2*]
   - $l : [t1* (ref null? $ct)]
@@ -595,7 +595,7 @@ A handler of the form `(on $t switch)` allows a direct switch with
 tag `$t`. The tag must take no arguments and have result types `t*`.
 
 ```wast
-  (on $t switch) : t*
+  (on $t switch) : [t*]
   where:
   - $t : [] -> [t*]
 ```
@@ -611,7 +611,7 @@ the control tag invocation site which causes the stack to be unwound.
   where:
   - $ct = cont [t1*] -> [t2*]
   - $t : [te*] -> []
-  - (hdl : t2*)*
+  - hdl* : [t2*]
 ```
 
 The `resume_throw` instruction is parameterised by a continuation
@@ -628,7 +628,7 @@ Exceptions can also be raised at a suspension site using
   resume_throw_ref $ct hdl* : [exnref (ref null $ct)] -> [t2*]
   where:
   - $ct = cont [t1*] -> [t2*]
-  - (hdl : t2*)*
+  - hdl* : [t2*]
 ```
 
 The `resume_throw_ref` instruction is identical to the `resume_throw`
@@ -1030,7 +1030,7 @@ This abbreviation may be formalised with an auxiliary function or other means in
     - If the continuation suspends with tag `$t` and the matching handler is `(on $t $l)`, control branches to `$l`.
   - `resume $ct hdl* : [t1* (ref null $ct)] -> [t2*]`
     - iff `C.types[$ct] ~~ cont [t1*] -> [t2*]`
-    - and `(hdl : t2*)*`
+    - and `hdl* : [t2*]`
 
 - `resume_throw <typeidx> <tagidx> hdl*`
   - Resume the continuation by throwing a new exception with tag `$t` and payload of types `te*`.
@@ -1039,24 +1039,25 @@ This abbreviation may be formalised with an auxiliary function or other means in
     - iff `C.types[$ct] ~~ cont [t1*] -> [t2*]`
     - and `C.tags[$t] = tag $ft`
     - and `C.types[$ft] ~~ func [te*] -> []`
-    - and `(hdl : t2*)*`
+    - and `hdl* : [t2*]`
 
 - `resume_throw_ref <typeidx> hdl*`
   - Execute a given continuation, but force it to immediately throw the given exception.
   - Used to abort a continuation.
   - `resume_throw_ref $ct hdl* : [exnref (ref null $ct)] -> [t2*]`
     - iff `C.types[$ct] ~~ cont [t1*] -> [t2*]`
-    - and `(hdl : t2*)*`
+    - and `hdl* : [t2*]`
 
 - `hdl = (on <taguse> <labelidx>) | (on <taguse> switch)`
   - Handlers attached to `resume`, `resume_throw`, and `resume_throw_ref`, handling control tags for `suspend` and `switch`.
-  - `(on tu $l) : t*`
+  - `hdl* : [t*]` iff `(hdl : [t*])*`
+  - `(on tu $l) : [t*]`
     - iff `tu : [t1*] -> [t2*]`
     - and `C.labels[$l] = [t1'* (ref null? $ct)]`
     - and `t1* <: t1'*`
     - and `C.types[$ct] ~~ cont [t2'*] -> [t'*]`
     - and `[t2*] -> [t*] <: [t2'*] -> [t'*]`
-  - `(on tu switch) : t*`
+  - `(on tu switch) : [t*]`
     - iff `tu : [] -> [t*]`
 
 - `suspend <taguse>`
@@ -1115,7 +1116,7 @@ of event, even if they use the correct tag.
 * `(prompt{<hdl>*} <instr>* end)` represents an active handler
   - `(prompt{hdl*}? instr* end) : [] -> [t*]`
     - iff `instr* : [] -> [t*]` in the empty context
-    - and `(hdl : [t*])*`
+    - and `hdl* : [t*]`
 
 #### Handler contexts
 
