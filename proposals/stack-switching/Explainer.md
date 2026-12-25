@@ -564,14 +564,41 @@ control is subsequently suspended again.
   resume $ct hdl* : [t1* (ref null $ct)] -> [t2*]
   where:
   - $ct = cont [t1*] -> [t2*]
+  - (hdl : t2*)*
 ```
 
 The `resume` instruction is parameterised by a continuation type and a
-handler dispatch table `hdl*`. Each entry `hdl` takes one of two forms.
+handler dispatch table `hdl*`. The premise `(hdl : t2*)*` means that
+each entry must be valid for the result types of the resumed
+continuation. The same premise applies to `resume_throw` and
+`resume_throw_ref`. We write `t*` for these result types in the two
+handler rules below.
 
-1. `(on $t $l)` handles `suspend $t` by branching to the label `$l`.
+A handler of the form `(on $t $l)` handles `suspend $t` by branching
+to `$l`. The label receives the tag's arguments followed by a reference
+to the suspended continuation. This continuation takes the tag's
+results as arguments and returns values of types `t*`.
 
-2. `(on $t switch)` allows a direct switch with control tag `$t`.
+```wast
+  (on $t $l) : t*
+  where:
+  - $t : [t1*] -> [t2*]
+  - $l : [t1* (ref null? $ct)]
+  - $ct = cont [t2*] -> [t*]
+```
+
+The reference passed to `$l` is always non-null. (The notation `(ref
+null? $ct)` means that the label may declare its last parameter as
+either `(ref $ct)` or `(ref null $ct)`.)
+
+A handler of the form `(on $t switch)` allows a direct switch with
+tag `$t`. The tag must take no arguments and have result types `t*`.
+
+```wast
+  (on $t switch) : t*
+  where:
+  - $t : [] -> [t*]
+```
 
 The `resume` instruction consumes its continuation argument, meaning
 that a continuation may be resumed only once.
@@ -584,6 +611,7 @@ the control tag invocation site which causes the stack to be unwound.
   where:
   - $ct = cont [t1*] -> [t2*]
   - $t : [te*] -> []
+  - (hdl : t2*)*
 ```
 
 The `resume_throw` instruction is parameterised by a continuation
@@ -600,6 +628,7 @@ Exceptions can also be raised at a suspension site using
   resume_throw_ref $ct hdl* : [exnref (ref null $ct)] -> [t2*]
   where:
   - $ct = cont [t1*] -> [t2*]
+  - (hdl : t2*)*
 ```
 
 The `resume_throw_ref` instruction is identical to the `resume_throw`
@@ -991,10 +1020,10 @@ This abbreviation may be formalised with an auxiliary function or other means in
 
 - `cont.bind <typeidx> <typeidx>`
   - Partially apply a continuation.
-  - `cont.bind $ct $ct' : [t3* (ref null $ct)] -> [(ref $ct')]`
-    - iff `C.types[$ct] ~~ cont [t3* t1*] -> [t2*]`
-    - and `C.types[$ct'] ~~ cont [t1'*] -> [t2'*]`
-    - and `[t1*] -> [t2*] <: [t1'*] -> [t2'*]`
+  - `cont.bind $ct1 $ct2 : [t1* (ref null $ct1)] -> [(ref $ct2)]`
+    - iff `C.types[$ct1] ~~ cont [t1* t3*] -> [t2*]`
+    - and `C.types[$ct2] ~~ cont [t3'*] -> [t2'*]`
+    - and `[t3*] -> [t2*] <: [t3'*] -> [t2'*]`
 
 - `resume <typeidx> hdl*`
   - Execute a given continuation.
@@ -1109,16 +1138,17 @@ H^ta ::=
   - iff `S' = S with conts += E`
   - and `E = _ (invoke fa)`
 
-* `S; F; (ref.null t) (cont.bind $ct $ct')  -->  S; F; trap`
+* `S; F; (ref.null t) (cont.bind $ct1 $ct2)  -->  S; F; trap`
 
-* `S; F; (ref.cont ca) (cont.bind $ct $ct')  -->  S; F; trap`
+* `S; F; (ref.cont ca) (cont.bind $ct1 $ct2)  -->  S; F; trap`
   - iff `S.conts[ca] = epsilon`
 
-* `S; F; v^n (ref.cont ca) (cont.bind $ct $ct')  -->  S'; F; (ref.cont |S.conts|)`
+* `S; F; v^n (ref.cont ca) (cont.bind $ct1 $ct2)  -->  S'; F; (ref.cont |S.conts|)`
   - iff `S.conts[ca] = E'`
-  - and `$ct ~~ cont [t1*] -> [t2*]`
-  - and `$ct' ~~ cont [t1'*] -> [t2'*]`
-  - and `n = |t1*| - |t1'*|`
+  - and `$ct1 ~~ cont [t1* t3*] -> [t2*]`
+  - and `$ct2 ~~ cont [t3'*] -> [t2'*]`
+  - and `|t3*| = |t3'*|`
+  - and `n = |t1*|`
   - and `S' = S with conts[ca] = epsilon with conts += E`
   - and `E = E'[v^n _]`
 
@@ -1206,7 +1236,7 @@ We use the opcode space `0xe0-0xe6` for the seven new instructions.
 | Opcode | Instruction              | Immediates |
 | ------ | ------------------------ | ---------- |
 | 0xe0   | `cont.new $ct`           | `$ct : u32` |
-| 0xe1   | `cont.bind $ct $ct'`     | `$ct : u32`, `$ct' : u32` |
+| 0xe1   | `cont.bind $ct1 $ct2`    | `$ct1 : u32`, `$ct2 : u32` |
 | 0xe2   | `suspend $t`             | `$t : u32` |
 | 0xe3   | `resume $ct hdl*` | `$ct : u32` (for hdl see below) |
 | 0xe4   | `resume_throw $ct $t hdl*` | `$ct : u32`, `$t : u32` (for hdl see below) |
