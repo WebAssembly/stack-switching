@@ -735,10 +735,10 @@ the examples of [Section
 
 The `$generator` function in [Section 3](#generators)
 produces the values 100 down to 1. It uses the tag `$gen`, defined as
-`(tag $gen (param i32))`, to send values to the `$producer` function.
+`(tag $gen (param i32))`, to send values to the `$consumer` function.
 
-We now adapt the producer to indicate to the generator when to reset
-(i.e., start counting down from 100 again). The producer is adapted to
+We now adapt the consumer to indicate to the generator when to reset
+(i.e., start counting down from 100 again). The consumer is adapted to
 pass a boolean flag to the generator when resuming a continuation.
 Correspondingly, the `$gen` tag is adapted to include an `i32` result
 type for the flag:
@@ -750,7 +750,7 @@ type for the flag:
 In the generator, the instruction `(suspend $gen)` now has type `[i32]
 -> [i32]`: the parameter type represents the generated value (as in
 the original version of the example) and the result type represents
-the flag obtained back from the producer. We adapt the generator to
+the flag obtained back from the consumer. We adapt the generator to
 behave as follows, choosing between resetting or decrementing `$i`:
 
 ```wat
@@ -772,14 +772,14 @@ behave as follows, choosing between resetting or decrementing `$i`:
   )
 ```
 
-In the producer, we add logic to select the value of the flag, and
+In the consumer, we add logic to select the value of the flag, and
 pass it to the generator continuation on `resume`. However, this poses
 a challenge: the continuation created with `(cont.new $ct0 (ref.func
 $generator))` has the same type as before: a continuation type with
 no parameter or return types. In contrast, the type of the
 continuation received in a handler block for tag `$gen` expects an
 `i32` due to the result type we added to `$gen`. This means that the
-producer must now manipulate two different continuation types:
+consumer must now manipulate two different continuation types:
 
 ```wat
 (type $ft0 (func))
@@ -794,7 +794,7 @@ producer must now manipulate two different continuation types:
 (type $ct1 (cont $ft1))
 ```
 
-In order to avoid making the producer function unnecessarily
+In order to avoid making the consumer function unnecessarily
 complicated, we ensure that there is a single local variable that
 contains the next continuation to resume; its type will be `(ref
 $ct0)`. We can then use `cont.bind` to turn the continuations received
