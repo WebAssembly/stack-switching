@@ -1120,14 +1120,32 @@ of event, even if they use the correct tag.
 
 #### Handler contexts
 
+We write `ev` for a stack-switching event, identified by its kind and
+the address of its control tag.
+
 ```
-H^ta ::=
+ev ::= suspend ta | switch ta
+```
+
+We write `ev in hdl*` when the handler table contains a matching entry.
+
+```
+(suspend ta) in hdl*  iff  exists $l, (on ta $l) in hdl*
+(switch ta)  in hdl*  iff  (on ta switch) in hdl*
+```
+
+The handler context `H^ev` captures the computation up to the nearest
+enclosing prompt that handles `ev`. It includes any intervening prompts
+that handle only other events, even those with the same tag.
+
+```
+H^ev ::=
   _
-  val* H^ta instr*
-  label_n{instr*} H^ta end
-  frame_n{F} H^ta end
-  handler_n{catch*} H^ta end
-  prompt{hdl*} H^ta end   (iff ta notin hdl*)
+  val* H^ev instr*
+  label_n{instr*} H^ev end
+  frame_n{F} H^ev end
+  handler_n{catch*} H^ev end
+  prompt{hdl*} H^ev end   (iff ev notin hdl*)
 ```
 
 
@@ -1189,10 +1207,10 @@ H^ta ::=
 * `S; F; (suspend $t) --> S; F; (suspend ta)`
   - iff `ta = F.module.tags[$t]`
 
-* `S; F; (prompt{hdl1* (on ta $l) hdl2*} H^ta[v^n (suspend ta)] end)  --> S'; F; v^n (ref.cont |S.conts|) (br $l)`
-  - iff `forall $l', (on ta $l') notin hdl1*`
+* `S; F; (prompt{hdl1* (on ta $l) hdl2*} H^(suspend ta)[v^n (suspend ta)] end)  --> S'; F; v^n (ref.cont |S.conts|) (br $l)`
+  - iff `(suspend ta) notin hdl1*`
   - and `S.tags[ta].type ~~ func [t1^n] -> [t2^m]`
-  - and `S' = S with conts += (H^ta : m)`
+  - and `S' = S with conts += H^(suspend ta)`
 
 * `S; F; (switch $ct $t) --> S; F; (switch $ct ta)`
   - iff `ta = F.module.tags[$t]`
@@ -1202,12 +1220,12 @@ H^ta ::=
 * `S; F; (ref.cont ca) (switch $ct ta) --> S; F; trap`
   - iff `S.conts[ca] = epsilon`
 
-* `S; F; (prompt{hdl1* (on ta switch) hdl2*} H^ta[v^n (ref.cont ca) (switch $ct ta)] end) --> S''; F; prompt{hdl1* (on ta switch) hdl2*} E[v^n (ref.cont |S.conts|)] end`
-  - iff  `S.conts[ca] = E`
-  - and `(on ta switch) notin hdl1*`
+* `S; F; (prompt{hdl1* (on ta switch) hdl2*} H^(switch ta)[v^n (ref.cont ca) (switch $ct ta)] end) --> S''; F; prompt{hdl1* (on ta switch) hdl2*} E[v^n (ref.cont |S.conts|)] end`
+  - iff `S.conts[ca] = E`
+  - and `(switch ta) notin hdl1*`
   - and `$ct ~~ cont [t1^n (ref null? $ct2)] -> [t2*]`
   - and `S' = S with conts[ca] = epsilon`
-  - and `S'' = S' with conts += H^ta`
+  - and `S'' = S' with conts += H^(switch ta)`
 
 ### Binary format
 
