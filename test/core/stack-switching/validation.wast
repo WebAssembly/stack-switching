@@ -829,6 +829,37 @@
 )
 
 
+;; Tags with results are valid for suspension but cannot be used as exception tags.
+(module
+  (tag $t (result i32))
+  (func (result i32)
+    (suspend $t)))
+
+(assert_invalid
+  (module
+    (tag $t (result i32))
+    (func
+      (throw $t)))
+  "type mismatch")
+
+(assert_invalid
+  (module
+    (tag $t (result i32))
+    (func
+      (block $h
+        (try_table (catch $t $h)))))
+  "type mismatch")
+
+(assert_invalid
+  (module
+    (tag $t (result i32))
+    (func (result exnref)
+      (block $h (result exnref)
+        (try_table (catch_ref $t $h))
+        (ref.null exn))))
+  "type mismatch")
+
+
 ;; Illegal casts
 
 (assert_invalid

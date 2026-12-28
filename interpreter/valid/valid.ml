@@ -119,6 +119,12 @@ let functype_of_conttype (c : context) (ut : typeuse) at : functype =
 let functype_of_tagtype (c : context) (TagT ut) at : functype =
   functype_of_heaptype c (UseHT ut) at
 
+let exception_tag_params (c : context) x =
+  let (params, results) = functype_of_tagtype c (tag c x) x.at in
+  require (results = []) x.at
+    "type mismatch: exception tag must have no results";
+  params
+
 let clos (c : context) subst t =
   let dts =
     List.fold_left (fun dts dt -> dts @ [subst_deftype (subst_of dts) dt])
@@ -672,10 +678,7 @@ let rec check_instr (c : context) (e : instr) (s : infer_resulttype) : infer_ins
   | ResumeThrow (x, y, xys) ->
     let ut = cont_type c x in
     let (_ts1, ts2) = functype_of_conttype c ut x.at in
-    let tag = tag c y in
-    let (ts0, results) = functype_of_tagtype c tag y.at in
-    require (results = []) y.at
-      "type mismatch: resume_throw tag must have no results";
+    let ts0 = exception_tag_params c y in
     check_resume_table c ts2 xys e.at;
     (ts0 @ [RefT (Null, UseHT (Def (type_ c x)))]) --> ts2, []
 
@@ -709,10 +712,7 @@ let rec check_instr (c : context) (e : instr) (s : infer_resulttype) : infer_ins
      (ts11' @ [RefT (Null, UseHT (Def (type_ c x)))]) --> ts21, []
 
   | Throw x ->
-    let TagT ut = tag c x in
-    let dt = deftype_of_typeuse ut in
-    let (ts1, _ts2) = functype_of_comptype (expand_deftype dt) in
-    ts1 -->... [], []
+    exception_tag_params c x -->... [], []
 
   | ThrowRef ->
     [RefT (Null, ExnHT)] -->... [], []
@@ -1116,14 +1116,10 @@ and check_catch (c : context) (cc : catch) (ts : valtype list) at =
   let match_target = match_result_type "label" "catch handler" in
   match cc.it with
   | Catch (x1, x2) ->
-    let TagT ut = tag c x1 in
-    let dt = deftype_of_typeuse ut in
-    let (ts1, _ts2) = functype_of_comptype (expand_deftype dt) in
+    let ts1 = exception_tag_params c x1 in
     match_target c ts1 (label c x2) cc.at
   | CatchRef (x1, x2) ->
-    let TagT ut = tag c x1 in
-    let dt = deftype_of_typeuse ut in
-    let (ts1, ts2) = functype_of_comptype (expand_deftype dt) in
+    let ts1 = exception_tag_params c x1 in
     match_target c (ts1 @ [RefT (NoNull, ExnHT)]) (label c x2) cc.at
   | CatchAll x ->
     match_target c [] (label c x) cc.at
