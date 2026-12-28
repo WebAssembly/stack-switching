@@ -472,9 +472,12 @@ let check_resume_table (c : context) ts2 (xys : (idx * hdl) list) at =
              ("type mismatch: instruction requires concrete continuation reference type" ^
                 " but label has " ^ string_of_resulttype ts'))
       | OnSwitch ->
-        let (ts3, _ts4) = functype_of_tagtype c (tag c x1) x1.at in
+        let (ts3, ts4) = functype_of_tagtype c (tag c x1) x1.at in
         require (match_resulttype c.types ts3 []) x1.at
-          "type mismatch tag type"
+          "type mismatch tag type";
+        require
+          (match_resulttype c.types ts4 ts2 && match_resulttype c.types ts2 ts4)
+          x1.at "type mismatch in switch handler results"
     ) xys
 
 let check_blocktype (c : context) (bt : blocktype) at : instrtype =
@@ -670,7 +673,9 @@ let rec check_instr (c : context) (e : instr) (s : infer_resulttype) : infer_ins
     let ut = cont_type c x in
     let (_ts1, ts2) = functype_of_conttype c ut x.at in
     let tag = tag c y in
-    let (ts0, _) = functype_of_tagtype c tag y.at in
+    let (ts0, results) = functype_of_tagtype c tag y.at in
+    require (results = []) y.at
+      "type mismatch: resume_throw tag must have no results";
     check_resume_table c ts2 xys e.at;
     (ts0 @ [RefT (Null, UseHT (Def (type_ c x)))]) --> ts2, []
 

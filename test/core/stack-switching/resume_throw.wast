@@ -291,6 +291,16 @@
   "type mismatch")
 
 
+;; An exception tag used by resume_throw must have no results.
+(assert_invalid
+  (module
+    (type $ft (func (result i32)))
+    (type $ct (cont $ft))
+    (tag $exn (result i32))
+    (func (param (ref $ct)) (result i32)
+      (resume_throw $ct $exn (local.get 0))))
+  "type mismatch")
+
 (assert_invalid
   (module
     (type $ft (func))

@@ -742,6 +742,37 @@
   "type mismatch"
 )
 
+;; A switch handler's tag and the resumed continuation must have
+;; equivalent result types. Subtyping in either direction is insufficient.
+(assert_invalid
+  (module
+    (type $ft (func (result i32)))
+    (type $ct (cont $ft))
+    (tag $t (result i64))
+    (func (param (ref $ct)) (result i32)
+      (resume $ct (on $t switch) (local.get 0))))
+  "type mismatch")
+
+;; The tag result is a strict subtype of the continuation result.
+(assert_invalid
+  (module
+    (type $ft (func (result (ref null func))))
+    (type $ct (cont $ft))
+    (tag $t (result (ref func)))
+    (func (param (ref $ct)) (result (ref null func))
+      (resume $ct (on $t switch) (local.get 0))))
+  "type mismatch")
+
+;; The tag result is a strict supertype of the continuation result.
+(assert_invalid
+  (module
+    (type $ft (func (result (ref func))))
+    (type $ct (cont $ft))
+    (tag $t (result (ref null func)))
+    (func (param (ref $ct)) (result (ref func))
+      (resume $ct (on $t switch) (local.get 0))))
+  "type mismatch")
+
 ;;;;
 ;;;; suspend instructions
 ;;;;
