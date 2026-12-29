@@ -1231,11 +1231,15 @@ H^ev ::=
 
 We extend the binary format of composite types, heap types, and instructions.
 
+We write `list(X)` for a sequence of elements of type `X`. Its encoding
+starts with the number of elements as a `u32`, followed by the encodings
+of the elements in order.
+
 #### Composite types
 
 | Opcode | Type            | Parameters | Note |
 | ------ | --------------- | ---------- |------|
-| -0x20  | `func t1* t2*`  | `t1* : vec(valtype)` `t2* : vec(valtype)` | from Wasm 1.0 |
+| -0x20  | `func t1* t2*`  | `t1* : list(valtype)`, `t2* : list(valtype)` | from Wasm 1.0 |
 | -0x23  | `cont $ft`      | `$ft : s33` | new |
 
 #### Heap Types
@@ -1251,19 +1255,19 @@ The opcode for heap types is encoded as an `s33`.
 #### Instructions
 
 We use the opcode space `0xe0-0xe6` for the seven new instructions.
+We write `h` for a handler clause of the syntactic category `hdl`.
 
 | Opcode | Instruction                 | Immediates |
 | ------ | --------------------------- | ---------- |
 | 0xe0   | `cont.new $ct`              | `$ct : u32` |
 | 0xe1   | `cont.bind $ct1 $ct2`       | `$ct1 : u32`, `$ct2 : u32` |
 | 0xe2   | `suspend $t`                | `$t : u32` |
-| 0xe3   | `resume $ct hdl*`           | `$ct : u32`, `hdl* : vec(hdl)` |
-| 0xe4   | `resume_throw $ct $t hdl*`  | `$ct : u32`, `$t : u32`, `hdl* : vec(hdl)` |
-| 0xe5   | `resume_throw_ref $ct hdl*` | `$ct : u32`, `hdl* : vec(hdl)` |
+| 0xe3   | `resume $ct h*`             | `$ct : u32`, `h* : list(hdl)` |
+| 0xe4   | `resume_throw $ct $t h*`    | `$ct : u32`, `$t : u32`, `h* : list(hdl)` |
+| 0xe5   | `resume_throw_ref $ct h*`   | `$ct : u32`, `h* : list(hdl)` |
 | 0xe6   | `switch $ct1 $t`            | `$ct1 : u32`, `$t : u32` |
 
-In the cases of `resume`, `resume_throw`, and `resume_throw_ref` we use a
-leading byte to indicate the shape of `hdl` as follows.
+The encoding of each handler clause begins with a byte indicating its shape.
 
 | Opcode | On clause shape  | Immediates |
 | ------ | ---------------- | ---------- |
