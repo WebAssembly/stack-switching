@@ -30,6 +30,7 @@ validation rules to facilitate stack-switching.
    1. [Partial application](#partial-application)
    1. [One-shot continuations](#one-shot-continuations)
 1. [Specification changes](#specification-changes)
+   1. [Notation](#notation)
    1. [Types](#types)
    1. [Tags](#tags)
    1. [Instructions](#instructions)
@@ -222,17 +223,17 @@ $on_gen)` installs a suspend handler for that tag while executing the
 continuation. This means that if during execution of `$c`, the
 continuation executes the instruction `suspend $gen`, execution
 continues in the block `$on_gen`. In general, executing an instruction
-`suspend $e` for some tag `$e` means that execution continues at the
+`suspend $t` for some tag `$t` means that execution continues at the
 *innermost* ancestor whose `resume` instruction installed a suspend
-handler for `$e`. This behaviour is directly analogous to the search
+handler for `$t`. This behaviour is directly analogous to the search
 for a matching exception handler after raising an exception. However,
 it is more general in that the handler is also passed the suspended
 current continuation. The extent of a suspended continuation captures
-execution from the instruction immediately following `suspend $e` up
-to the `resume` instruction that handles `$e`. In other words, as well
+execution from the instruction immediately following `suspend $t` up
+to the `resume` instruction that handles `$t`. In other words, as well
 as resuming a suspended computation and installing a handler, the
 `resume` instruction also acts as a *delimiter* for new suspended
-continuations created by performing `suspend $e` in the scope of the
+continuations created by performing `suspend $t` in the scope of the
 resumed continuation.
 
 When the generator executes `suspend $gen`, execution continues in the
@@ -327,8 +328,8 @@ picking the next task to resume in two different circumstances: a) if
 the most recent task suspended itself, and b) if it simply ran to
 completion and returned. However, notice that this asymmetric approach
 requires two stack switches in order to change execution from one task
-to another: first when suspending from the a task to the event loop,
-and second when the event loop resumes the next task.
+to another: first when suspending from a task to the event loop, and
+second when the event loop resumes the next task.
 
 Our proposal provides a mechanism to optimise the particular pattern
 shown here, where suspending one continuation is followed by a handler
@@ -437,7 +438,7 @@ calls a separate function `$yield_to_next`. The scheduling logic picks
 the next task `$next_task` and switches directly to it. Here, the
 target continuation (i.e., `$next_task` in `$yield_to_next`) receives
 the suspended current continuation (i.e., the one that just called
-`$switch_to_next`) as an argument. The payload passing mechanism used
+`$yield_to_next`) as an argument. The payload passing mechanism used
 for integer values in the generator example is now used to pass
 continuation references. The task that we switched to is now
 responsible for enqueuing the previous continuation (i.e., the one
@@ -529,10 +530,9 @@ tag.
   (tag $t (param t1*) (result t2*))
 ```
 
-The `$t` is the symbolic index of the control tag in the index space
-of tags. The parameter types `t1*` describe the expected stack layout
-prior to invoking the tag, and the result types `t2*` describe the
-stack layout following an invocation of the operation.
+Here `$t` is the symbolic index of the control tag. The parameter
+types `t1*` describe the stack layout before invoking the tag, and
+the result types `t2*` describe the stack layout after resumption.
 
 We will often write `$t : [t1*] -> [t2*]` as shorthand for indicating
 that such a declaration is in scope.
@@ -564,15 +564,41 @@ control is subsequently suspended again.
   resume $ct hdl* : [t1* (ref null $ct)] -> [t2*]
   where:
   - $ct = cont [t1*] -> [t2*]
+  - hdl* : [t2*]
 ```
 
 The `resume` instruction is parameterised by a continuation type and a
-handler dispatch table `hdl`. The shape of `hdl` can be either:
+handler dispatch table `hdl*`. The premise `hdl* : [t2*]` means that
+every handler in the table is checked against the resumed
+continuation's result type `[t2*]`. The same premise applies to
+`resume_throw` and `resume_throw_ref`. We write `[t*]` for this
+result type in the two handler rules below.
 
-1. `(on $e $l)` mapping the control tag `$e` to the label
-`$l`. Intercepting `$e` causes a branch to `$l`.
+A handler of the form `(on $t $l)` handles `suspend $t` by branching
+to `$l`. The label receives the tag's arguments followed by a reference
+to the suspended continuation. This continuation takes the tag's
+results as arguments and returns values of types `t*`.
 
-2. `(on $e switch)` allowing a direct switch with control tag `$e`.
+```wast
+  (on $t $l) : [t*]
+  where:
+  - $t : [t1*] -> [t2*]
+  - $l : [t1* (ref null? $ct)]
+  - $ct = cont [t2*] -> [t*]
+```
+
+The reference passed to `$l` is always non-null. (The notation `(ref
+null? $ct)` means that the label may declare its last parameter as
+either `(ref $ct)` or `(ref null $ct)`.)
+
+A handler of the form `(on $t switch)` allows a direct switch with
+tag `$t`. The tag must take no arguments and have result types `t*`.
+
+```wast
+  (on $t switch) : [t*]
+  where:
+  - $t : [] -> [t*]
+```
 
 The `resume` instruction consumes its continuation argument, meaning
 that a continuation may be resumed only once.
@@ -581,21 +607,19 @@ The second way to invoke a continuation is to raise an exception at
 the control tag invocation site which causes the stack to be unwound.
 
 ```wast
-  resume_throw $ct $exn hdl* : [te* (ref null $ct)] -> [t2*]
+  resume_throw $ct $t hdl* : [te* (ref null $ct)] -> [t2*]
   where:
   - $ct = cont [t1*] -> [t2*]
-  - $exn : [te*] -> []
+  - $t : [te*] -> []
+  - hdl* : [t2*]
 ```
 
 The `resume_throw` instruction is parameterised by a continuation
-type, the exception to be raised at the control tag invocation site,
-and a handler dispatch table. As with `resume`, this instruction also
-fully consumes its continuation argument. This instruction raises the
-exception `$exn` with parameters of type `te*` at the control tag
-invocation point in the context of the supplied continuation. As an
-exception is being raised (the continuation is not actually being
-supplied a value) the parameter types for the continuation `t1*` are
-unconstrained.
+type, a tag index `$t`, and a handler dispatch table. As with `resume`,
+it consumes its continuation argument. It raises a new exception with
+tag `$t` and payload of types `te*` at the suspension point in the
+supplied continuation. Since the instruction supplies no resumption
+arguments, the continuation's parameter types `t1*` are unconstrained.
 
 Exceptions can also be raised at a suspension site using
 `resume_throw_ref`.
@@ -604,6 +628,7 @@ Exceptions can also be raised at a suspension site using
   resume_throw_ref $ct hdl* : [exnref (ref null $ct)] -> [t2*]
   where:
   - $ct = cont [t1*] -> [t2*]
+  - hdl* : [t2*]
 ```
 
 The `resume_throw_ref` instruction is identical to the `resume_throw`
@@ -614,16 +639,16 @@ The third way to invoke a continuation is to perform a symmetric
 switch.
 
 ```wast
-  switch $ct1 $e : [t1* (ref null $ct1)] -> [t2*]
+  switch $ct1 $t : [t1* (ref null $ct1)] -> [t2*]
   where:
-  - $e : [] -> [t*]
+  - $t : [] -> [t*]
   - $ct1 = cont [t1* (ref null? $ct2)] -> [t*]
   - $ct2 = cont [t2*] -> [t*]
 ```
 
 The `switch` instruction is parameterised by the type of the
 continuation argument (`$ct1`) and a control tag
-(`$e`). It suspends the current continuation (of type `$ct2`), then
+(`$t`). It suspends the current continuation (of type `$ct2`), then
 performs a direct switch to the suspended peer continuation (of type
 `$ct1`), passing in the required parameters (including the just
 suspended current continuation, in order to allow the peer to switch
@@ -636,14 +661,14 @@ argument.
 The current continuation can be suspended.
 
 ```wast
-  suspend $e : [t1*] -> [t2*]
+  suspend $t : [t1*] -> [t2*]
   where:
-  - $e : [t1*] -> [t2*]
+  - $t : [t1*] -> [t2*]
 ```
 
-The `suspend` instruction invokes the control tag `$e` with arguments
+The `suspend` instruction invokes the control tag `$t` with arguments
 of types `t1*`. It suspends the current continuation up to the nearest
-enclosing handler for `$e`. This behaviour is similar to how raising
+enclosing handler for `$t`. This behaviour is similar to how raising
 an exception transfers control to the nearest exception handler that
 handles the exception. The key difference is that the continuation at
 the suspension point expects to be resumed later with arguments of
@@ -665,8 +690,8 @@ The `cont.bind` instruction binds a prefix of its arguments of type
 `t1*` to a suspended continuation of type `$ct1`, yielding a modified
 suspended continuation of type `$ct2`. The `cont.bind` instruction
 also consumes its continuation argument, and yields a new continuation
-that can be supplied to `resume`,`resume_throw`, `switch` or
-`cont.bind`.
+that can be supplied to `resume`,`resume_throw`, `resume_throw_ref`,
+`switch` or `cont.bind`.
 
 ### Continuation lifetime
 
@@ -710,10 +735,10 @@ the examples of [Section
 
 The `$generator` function in [Section 3](#generators)
 produces the values 100 down to 1. It uses the tag `$gen`, defined as
-`(tag $gen (param i32))`, to send values to the `$producer` function.
+`(tag $gen (param i32))`, to send values to the `$consumer` function.
 
-We now adapt the producer to indicate to the generator when to reset
-(i.e., start counting down from 100 again). The producer is adapted to
+We now adapt the consumer to indicate to the generator when to reset
+(i.e., start counting down from 100 again). The consumer is adapted to
 pass a boolean flag to the generator when resuming a continuation.
 Correspondingly, the `$gen` tag is adapted to include an `i32` result
 type for the flag:
@@ -725,7 +750,7 @@ type for the flag:
 In the generator, the instruction `(suspend $gen)` now has type `[i32]
 -> [i32]`: the parameter type represents the generated value (as in
 the original version of the example) and the result type represents
-the flag obtained back from the producer. We adapt the generator to
+the flag obtained back from the consumer. We adapt the generator to
 behave as follows, choosing between resetting or decrementing `$i`:
 
 ```wat
@@ -747,14 +772,14 @@ behave as follows, choosing between resetting or decrementing `$i`:
   )
 ```
 
-In the producer, we add logic to select the value of the flag, and
+In the consumer, we add logic to select the value of the flag, and
 pass it to the generator continuation on `resume`. However, this poses
 a challenge: the continuation created with `(cont.new $ct0 (ref.func
-$generator)))` has the same type as before: a continuation type with
+$generator))` has the same type as before: a continuation type with
 no parameter or return types. In contrast, the type of the
 continuation received in a handler block for tag `$gen` expects an
 `i32` due to the result type we added to `$gen`. This means that the
-producer must now manipulate two different continuation types:
+consumer must now manipulate two different continuation types:
 
 ```wat
 (type $ft0 (func))
@@ -769,7 +794,7 @@ producer must now manipulate two different continuation types:
 (type $ct1 (cont $ft1))
 ```
 
-In order to avoid making the producer function unnecessarily
+In order to avoid making the consumer function unnecessarily
 complicated, we ensure that there is a single local variable that
 contains the next continuation to resume; its type will be `(ref
 $ct0)`. We can then use `cont.bind` to turn the continuations received
@@ -798,7 +823,7 @@ The overall function is then defined as follows:
       ;; $generator returned: no more data
       (return)
     )
-    ;; Generator suspended, stack now contains [i32 (ref $ct0)]
+    ;; Generator suspended, stack now contains [i32 (ref $ct1)]
     ;; Save continuation to resume it in next iteration
     (local.set $c1)
     ;; Stack now contains the i32 value yielded by $generator
@@ -905,26 +930,46 @@ branches within a block each produce a continuation with the same type.
 
 ### One-shot continuations
 
-Continuations in the current proposal are single-shot (aka linear),
-meaning that they should be invoked exactly once. A continuation can
+Continuations in the current proposal are single-shot (aka affine),
+meaning that they should be invoked at most once. A continuation can
 be invoked either by resuming it (with `resume`); by aborting it (with
-`resume_throw`); or by switching to it (with `switch`). An attempt to
-invoke a continuation more than once results in a trap. Some
-applications such as backtracking, probabilistic programming, and
-process duplication exploit multi-shot continuations, but none of our
-critical use-cases requires multi-shot continuations.
+`resume_throw` or `resume_throw_ref`); or by switching to it (with
+`switch`). An attempt to invoke a continuation more than once results
+in a trap. Some applications such as backtracking, probabilistic
+programming, and process duplication exploit multi-shot continuations,
+but none of our critical use-cases requires multi-shot continuations.
 
 ## Specification changes
 
 This proposal is based on Wasm 3.0, specifically [function references](https://github.com/WebAssembly/function-references)
 and [exception handling](https://github.com/WebAssembly/exception-handling).
 
+### Notation
+
+The following metavariables distinguish indices in a module from
+addresses in the run-time store.
+
+| Entity       | Module index | Store address | Use (index or address) |
+| ------------ | ------------ | ------------- | ---------------------- |
+| Tag          | `$t`         | `ta`          | `tu`                   |
+| Function     | `$f`         | `fa`          | —                      |
+| Continuation | —            | `ca`          | —                      |
+| Exception    | —            | `ea`          | —                      |
+
+Continuations and exceptions are created at run time and have no
+module index space of their own. We write `$ft` and `$ct` for type
+indices denoting function and continuation types, respectively, and
+`$l` for a label index.
+
+Each exception has its own address `ea`. Several exceptions can share
+the same tag address `ta`.
+
 ### Types
 
 We extend the structure of composite types and heap types as follows.
 
 - `cont <typeidx>` is a new form of composite type
-  - `(cont $ft) ok` iff `$ft ok` and `$ft = [t1*] -> [t2*]`
+  - `(cont $ft) ok` iff `$ft ok` and `C.types[$ft] ~~ func [t1*] -> [t2*]`
 
 We add two new continuation heap types and their subtyping hierarchy:
 - `heaptypes ::= ... | cont | nocont`
@@ -935,90 +980,94 @@ We add two new continuation heap types and their subtyping hierarchy:
 
 We change the wellformedness condition for tag types to be more liberal, i.e.
 
-- `(tag $t (type $ft)) ok` iff `$ft ok` and `$ft = [t1*] -> [t2*]`
+- `(tag $t (type $ft)) ok` iff `$ft ok` and `C.types[$ft] ~~ func [t1*] -> [t2*]`
 
 In other words, the return type of tag types is allowed to be non-empty.
 
-We also introduce tag uses, which can be either tag indices or tag addresses:
+We write `tu` for a *tag use*, which can be either a tag index `$t` or
+a tag address `ta`. For example, execution resolves `suspend $t` to
+`suspend ta` by looking up `ta = F.module.tags[$t]` in the current
+frame `F`. The typing rule for `suspend tu` covers both forms.
 
 - `taguse ::= tagidx | tagaddr`
-  - `$e : [t1*] -> [t2*]`
-    - iff `C.tags[$e] = tag $ft`
+  - `$t : [t1*] -> [t2*]`
+    - iff `C.tags[$t] = tag $ft`
     - and `C.types[$ft] ~~ func [t1*] -> [t2*]`
-  - `ea : [t1*] -> [t2*]`
-    - iff `S.tags[ea].type ~~ func [t1*] -> [t2*]`
+  - `ta : [t1*] -> [t2*]`
+    - iff `S.tags[ta].type ~~ func [t1*] -> [t2*]`
 
 ### Instructions
 
-The new instructions and their validation rules are as follows. To simplify the presentation, we write this:
+The new instructions and their validation rules are as follows. To simplify the presentation, we often write
 
 ```
 C.types[$ct] ~~ cont [t1*] -> [t2*]
 ```
 
-where we really mean this:
+as an abbreviation for:
 
 ```
 C.types[$ct] ~~ cont $ft
 C.types[$ft] ~~ func [t1*] -> [t2*]
 ```
 
-This abbreviation will be formalised with an auxiliary function or other means in the spec.
+This abbreviation may be formalised with an auxiliary function or other means in the spec.
 
 - `cont.new <typeidx>`
   - Create a new continuation from a given typed funcref.
   - `cont.new $ct : [(ref null $ft)] -> [(ref $ct)]`
-    - iff `C.types[$ct] ~~ cont [t1*] -> [t2*]`
+    - iff `C.types[$ct] ~~ cont $ft`
 
 - `cont.bind <typeidx> <typeidx>`
   - Partially apply a continuation.
-  - `cont.bind $ct $ct' : [t3* (ref null $ct)] -> [(ref $ct')]`
-    - iff `C.types[$ct] ~~ cont [t3* t1*] -> [t2*]`
-    - and `C.types[$ct'] ~~ cont [t1'*] -> [t2'*]`
-    - and `[t1*] -> [t2*] <: [t1'*] -> [t2'*]`
+  - `cont.bind $ct1 $ct2 : [t1* (ref null $ct1)] -> [(ref $ct2)]`
+    - iff `C.types[$ct1] ~~ cont [t1* t3*] -> [t2*]`
+    - and `C.types[$ct2] ~~ cont [t3'*] -> [t2'*]`
+    - and `[t3*] -> [t2*] <: [t3'*] -> [t2'*]`
 
 - `resume <typeidx> hdl*`
   - Execute a given continuation.
-    - If the executed continuation suspends with a control tag `$t`, the corresponding handler `(on $t H)` is executed.
+    - If the continuation suspends with tag `$t` and the matching handler is `(on $t $l)`, control branches to `$l`.
   - `resume $ct hdl* : [t1* (ref null $ct)] -> [t2*]`
     - iff `C.types[$ct] ~~ cont [t1*] -> [t2*]`
-    - and `(hdl : t2*)*`
+    - and `hdl* : [t2*]`
 
-- `resume_throw <typeidx> <exnidx> hdl*`
-  - Execute a given continuation, but force it to immediately throw the annotated exception.
+- `resume_throw <typeidx> <tagidx> hdl*`
+  - Resume the continuation by throwing a new exception with tag `$t` and payload of types `te*`.
   - Used to abort a continuation.
-  - `resume_throw $ct $e hdl* : [te* (ref null $ct)] -> [t2*]`
+  - `resume_throw $ct $t hdl* : [te* (ref null $ct)] -> [t2*]`
     - iff `C.types[$ct] ~~ cont [t1*] -> [t2*]`
-    - and `C.tags[$e] : tag $ft`
+    - and `C.tags[$t] = tag $ft`
     - and `C.types[$ft] ~~ func [te*] -> []`
-    - and `(hdl : t2*)*`
+    - and `hdl* : [t2*]`
 
 - `resume_throw_ref <typeidx> hdl*`
   - Execute a given continuation, but force it to immediately throw the given exception.
   - Used to abort a continuation.
   - `resume_throw_ref $ct hdl* : [exnref (ref null $ct)] -> [t2*]`
     - iff `C.types[$ct] ~~ cont [t1*] -> [t2*]`
-    - and `(hdl : t2*)*`
+    - and `hdl* : [t2*]`
 
-- `hdl = (on <taguse> <labelidx>) | (on <taguse> switch)`
-  - Handlers attached to `resume` and `resume_throw`, handling control tags for `suspend` and `switch`, respectively.
-  - `(on tu $l) : t*`
+- `hdl ::= (on <taguse> <labelidx>) | (on <taguse> switch)`
+  - Handlers attached to `resume`, `resume_throw`, and `resume_throw_ref`, handling control tags for `suspend` and `switch`.
+  - `hdl* : [t*]` iff `(hdl : [t*])*`
+  - `(on tu $l) : [t*]`
     - iff `tu : [t1*] -> [t2*]`
     - and `C.labels[$l] = [t1'* (ref null? $ct)]`
     - and `t1* <: t1'*`
     - and `C.types[$ct] ~~ cont [t2'*] -> [t'*]`
     - and `[t2*] -> [t*] <: [t2'*] -> [t'*]`
-  - `(on tu switch) : t*`
+  - `(on tu switch) : [t*]`
     - iff `tu : [] -> [t*]`
 
 - `suspend <taguse>`
   - Use a control tag to suspend the current computation.
   - `suspend tu : [t1*] -> [t2*]`
-    - iff `tu : func [t1*] -> [t2*]`
+    - iff `tu : [t1*] -> [t2*]`
 
 - `switch <typeidx> <taguse>`
   - Switch to executing a given continuation directly, suspending the current execution.
-  - The suspension and switch are performed from the perspective of a parent `(on $e switch)` handler, determined by the annotated control tag.
+  - The suspension and switch are performed from the perspective of a parent `(on tu switch)` handler, determined by the annotated control tag.
   - `switch $ct1 tu : [t1* (ref null $ct1)] -> [t2*]`
     - iff `tu : [] -> [t*]`
     - and `C.types[$ct1] ~~ cont [t1* (ref null? $ct2)] -> [te1*]`
@@ -1040,8 +1089,8 @@ where `rt` is the respective target type of the cast instruction, and the `casta
 The same control tag may be used simultaneously by `throw`, `suspend`,
 `switch`, and their associated handlers. When searching for a handler
 for an event, only handlers for the matching kind of event are
-considered, e.g. only `(on $e $l)` handlers can handle `suspend`
-events and only `(on $e switch)` handlers can handle `switch`
+considered, e.g. only `(on ta $l)` handlers can handle `suspend`
+events and only `(on ta switch)` handlers can handle `switch`
 events. The handler search continues past handlers for the wrong kind
 of event, even if they use the correct tag.
 
@@ -1056,29 +1105,47 @@ of event, even if they use the correct tag.
 
 #### Administrative instructions
 
-* `(ref.cont a)` represents a continuation value, where `a` is a *continuation address* indexing into the store's `conts` component
-  - `ref.cont a : [] -> [(ref $ct)]`
-    - iff `S.conts[a] = epsilon \/ S.conts[a] = E`
-      + iff `E[val^n] : t2*`
+* `(ref.cont ca)` represents a continuation value, where `ca` is a *continuation address* indexing into the store's `conts` component
+  - `ref.cont ca : [] -> [(ref $ct)]`
+    - iff `S.conts[ca] = epsilon \/ S.conts[ca] = E`
+      + iff `E[val^n] : [t2*]`
       + and `(val : t1)^n`
     - and `$ct ~~ cont $ft`
-    - and `$ft ~~ [t1^n] -> [t2*]`
+    - and `$ft ~~ func [t1^n] -> [t2*]`
 
 * `(prompt{<hdl>*} <instr>* end)` represents an active handler
-  - `(prompt{hdl*}? instr* end) : [] -> [t*]`
+  - `(prompt{hdl*} instr* end) : [] -> [t*]`
     - iff `instr* : [] -> [t*]` in the empty context
-    - and `(hdl : [t*])*`
+    - and `hdl* : [t*]`
 
 #### Handler contexts
 
+We write `ev` for a stack-switching event, identified by its kind and
+the address of its control tag.
+
 ```
-H^ea ::=
+ev ::= suspend ta | switch ta
+```
+
+We write `ev in hdl*` when the handler table contains a matching entry.
+
+```
+(suspend ta) in hdl*  iff  exists $l, (on ta $l) in hdl*
+(switch ta)  in hdl*  iff  (on ta switch) in hdl*
+```
+
+The handler context `H^ev` captures the computation up to the nearest
+enclosing prompt that handles `ev`. It includes any intervening prompts
+that handle only other events, even those with the same tag.
+
+```
+H^ev ::=
   _
-  val* H^ea instr*
-  label_n{instr*} H^ea end
-  frame_n{F} H^ea end
-  catch{...} H^ea end
-  prompt{hdl*} H^ea end   (iff ea notin hdl*)
+  val* H^ev instr*
+  label_n{instr*} H^ev end
+  frame_n{F} H^ev end
+  handler_n{catch*} H^ev end
+  prompt{hdl*} H^ev end   (iff ev notin hdl*)
 ```
 
 
@@ -1090,16 +1157,17 @@ H^ea ::=
   - iff `S' = S with conts += E`
   - and `E = _ (invoke fa)`
 
-* `S; F; (ref.null t) (cont.bind $ct $ct')  -->  S; F; trap`
+* `S; F; (ref.null t) (cont.bind $ct1 $ct2)  -->  S; F; trap`
 
-* `S; F; (ref.cont ca) (cont.bind $ct $ct')  -->  S; F; trap`
+* `S; F; (ref.cont ca) (cont.bind $ct1 $ct2)  -->  S; F; trap`
   - iff `S.conts[ca] = epsilon`
 
-* `S; F; v^n (ref.cont ca) (cont.bind $ct $ct')  -->  S'; F; (ref.cont |S.conts|)`
+* `S; F; v^n (ref.cont ca) (cont.bind $ct1 $ct2)  -->  S'; F; (ref.cont |S.conts|)`
   - iff `S.conts[ca] = E'`
-  - and `$ct ~~ cont [t1*] -> [t2*]`
-  - and `$ct' ~~ cont [t1'*] -> [t2'*]`
-  - and `n = |t1*| - |t1'*|`
+  - and `$ct1 ~~ cont [t1* t3*] -> [t2*]`
+  - and `$ct2 ~~ cont [t3'*] -> [t2'*]`
+  - and `|t3*| = |t3'*|`
+  - and `n = |t1*|`
   - and `S' = S with conts[ca] = epsilon with conts += E`
   - and `E = E'[v^n _]`
 
@@ -1114,12 +1182,12 @@ H^ea ::=
   - and `$ct ~~ cont [t1^n] -> [t2*]`
   - and `hdl'* = hdl*[F.module.tags / 0..|F.module.tags|-1]`
 
-* `S; F; (ref.null t) (resume_throw $ct $e hdl*)  -->  S; F; trap`
+* `S; F; (ref.null t) (resume_throw $ct $t hdl*)  -->  S; F; trap`
 
-* `S; F; v^m (ref.cont ca) (resume_throw $ct $e hdl*)  -->  S'; F; (ref.exn |S.exns|) (ref.const ca) (resume_throw_ref $ct hdl*)`
-  - iff `ta = F.module.tags[$e]`
-  - and `S.tags[ta].type ~~ [t1^m] -> [t2*]`
-  - and `S' = S with exns += {S.tags[ta], v^m}`
+* `S; F; v^m (ref.cont ca) (resume_throw $ct $t hdl*)  -->  S'; F; (ref.exn |S.exns|) (ref.cont ca) (resume_throw_ref $ct hdl*)`
+  - iff `ta = F.module.tags[$t]`
+  - and `S.tags[ta].type ~~ func [t1^m] -> [t2*]`
+  - and `S' = S with exns += {ta, v^m}`
 
 * `S; F; (ref.null t) (resume_throw_ref $ct hdl*)  -->  S; F; trap`
 
@@ -1136,38 +1204,42 @@ H^ea ::=
 
 * `S; F; (prompt{hdl*} v* end)  -->  S; F; v*`
 
-* `S; F; (suspend $e) --> S; F; (suspend ea)`
-  - iff `ea = F.module.tags[$e]`
+* `S; F; (suspend $t) --> S; F; (suspend ta)`
+  - iff `ta = F.module.tags[$t]`
 
-* `S; F; (prompt{hdl1* (on ea $l) hdl2*} H^ea[v^n (suspend ea)] end)  --> S'; F; v^n (ref.cont |S.conts|) (br $l)`
-  - iff `forall $l', (on ea $l') notin hdl1*`
-  - and `S.tags[ea].type ~~ [t1^n] -> [t2^m]`
-  - and `S' = S with conts += (H^ea : m)`
+* `S; F; (prompt{hdl1* (on ta $l) hdl2*} H^(suspend ta)[v^n (suspend ta)] end)  --> S'; F; v^n (ref.cont |S.conts|) (br $l)`
+  - iff `(suspend ta) notin hdl1*`
+  - and `S.tags[ta].type ~~ func [t1^n] -> [t2^m]`
+  - and `S' = S with conts += H^(suspend ta)`
 
-* `S; F; (switch $ct $e) --> S; F; (switch $ct ea)`
-  - iff `ea = F.module.tags[$e]`
+* `S; F; (switch $ct $t) --> S; F; (switch $ct ta)`
+  - iff `ta = F.module.tags[$t]`
 
-* `S; F; (ref.null t) (switch $ct ea) --> S; F; trap`
+* `S; F; (ref.null t) (switch $ct ta) --> S; F; trap`
 
-* `S; F; (ref.cont ca) (switch $ct ea) --> S; F; trap`
+* `S; F; (ref.cont ca) (switch $ct ta) --> S; F; trap`
   - iff `S.conts[ca] = epsilon`
 
-* `S; F; (prompt{hdl1* (on ea switch) hdl2*} H^ea[v^n (ref.cont ca) (switch $ct ea)] end) --> S''; F; prompt{hdl1* (on ea switch) hdl2*} E[v^n (ref.cont |S.conts|)] end`
-  - iff  `S.conts[ca] = E`
-  - and `(on switch ea) notin hdl1*`
-  - and `$ct ~~ cont [t1^n (ref $ct2)] -> [t2*]`
+* `S; F; (prompt{hdl1* (on ta switch) hdl2*} H^(switch ta)[v^n (ref.cont ca) (switch $ct ta)] end) --> S''; F; prompt{hdl1* (on ta switch) hdl2*} E[v^n (ref.cont |S.conts|)] end`
+  - iff `S.conts[ca] = E`
+  - and `(switch ta) notin hdl1*`
+  - and `$ct ~~ cont [t1^n (ref null? $ct2)] -> [t2*]`
   - and `S' = S with conts[ca] = epsilon`
-  - and `S'' = S' with conts += H^ea`
+  - and `S'' = S' with conts += H^(switch ta)`
 
 ### Binary format
 
 We extend the binary format of composite types, heap types, and instructions.
 
+We write `list(X)` for a sequence of elements of type `X`. Its encoding
+starts with the number of elements as a `u32`, followed by the encodings
+of the elements in order.
+
 #### Composite types
 
 | Opcode | Type            | Parameters | Note |
 | ------ | --------------- | ---------- |------|
-| -0x20  | `func t1* t2*`  | `t1* : vec(valtype)` `t2* : vec(valtype)` | from Wasm 1.0 |
+| -0x20  | `func t1* t2*`  | `t1* : list(valtype)`, `t2* : list(valtype)` | from Wasm 1.0 |
 | -0x23  | `cont $ft`      | `$ft : s33` | new |
 
 #### Heap Types
@@ -1182,22 +1254,22 @@ The opcode for heap types is encoded as an `s33`.
 
 #### Instructions
 
-We use the use the opcode space `0xe0-0xe6` for the seven new instructions.
+We use the opcode space `0xe0-0xe6` for the seven new instructions.
+We write `h` for a handler clause of the syntactic category `hdl`.
 
-| Opcode | Instruction              | Immediates |
-| ------ | ------------------------ | ---------- |
-| 0xe0   | `cont.new $ct`           | `$ct : u32` |
-| 0xe1   | `cont.bind $ct $ct'`     | `$ct : u32`, `$ct' : u32` |
-| 0xe2   | `suspend $t`             | `$t : u32` |
-| 0xe3   | `resume $ct hdl*` | `$ct : u32` (for hdl see below) |
-| 0xe4   | `resume_throw $ct $e hdl*` | `$ct : u32`, `$e : u32` (for hdl see below) |
-| 0xe5   | `resume_throw_ref $ct hdl*` | `$ct : u32` (for hdl see below) |
-| 0xe6   | `switch $ct1 $t`          | `$ct1 : u32`, `$t : u32` |
+| Opcode | Instruction                 | Immediates |
+| ------ | --------------------------- | ---------- |
+| 0xe0   | `cont.new $ct`              | `$ct : u32` |
+| 0xe1   | `cont.bind $ct1 $ct2`       | `$ct1 : u32`, `$ct2 : u32` |
+| 0xe2   | `suspend $t`                | `$t : u32` |
+| 0xe3   | `resume $ct h*`             | `$ct : u32`, `h* : list(hdl)` |
+| 0xe4   | `resume_throw $ct $t h*`    | `$ct : u32`, `$t : u32`, `h* : list(hdl)` |
+| 0xe5   | `resume_throw_ref $ct h*`   | `$ct : u32`, `h* : list(hdl)` |
+| 0xe6   | `switch $ct1 $t`            | `$ct1 : u32`, `$t : u32` |
 
-In the cases of `resume`, `resume_throw`, and `resume_throw_ref` we use a
-leading byte to indicate the shape of `hdl` as follows.
+The encoding of each handler clause begins with a byte indicating its shape.
 
-| Opcode | On clause shape | Immediates |
-| ------ | --------------- | ---------- |
-| 0x00   | `(on $t $h)`    | `$t : u32`, `$h : u32` |
+| Opcode | On clause shape  | Immediates |
+| ------ | ---------------- | ---------- |
+| 0x00   | `(on $t $l)`     | `$t : u32`, `$l : u32` |
 | 0x01   | `(on $t switch)` | `$t : u32` |

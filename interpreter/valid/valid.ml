@@ -119,6 +119,12 @@ let functype_of_conttype (c : context) (ut : typeuse) at : functype =
 let functype_of_tagtype (c : context) (TagT ut) at : functype =
   functype_of_heaptype c (UseHT ut) at
 
+let exception_tag_params (c : context) x =
+  let (params, results) = functype_of_tagtype c (tag c x) x.at in
+  require (results = []) x.at
+    "type mismatch: exception tag must have no results";
+  params
+
 let clos (c : context) subst t =
   let dts =
     List.fold_left (fun dts dt -> dts @ [subst_deftype (subst_of dts) dt])
@@ -472,9 +478,12 @@ let check_resume_table (c : context) ts2 (xys : (idx * hdl) list) at =
              ("type mismatch: instruction requires concrete continuation reference type" ^
                 " but label has " ^ string_of_resulttype ts'))
       | OnSwitch ->
-        let (ts3, _ts4) = functype_of_tagtype c (tag c x1) x1.at in
+        let (ts3, ts4) = functype_of_tagtype c (tag c x1) x1.at in
         require (match_resulttype c.types ts3 []) x1.at
-          "type mismatch tag type"
+          "type mismatch tag type";
+        require
+          (match_resulttype c.types ts4 ts2 && match_resulttype c.types ts2 ts4)
+          x1.at "type mismatch in switch handler results"
     ) xys
 
 let check_blocktype (c : context) (bt : blocktype) at : instrtype =
@@ -669,8 +678,7 @@ let rec check_instr (c : context) (e : instr) (s : infer_resulttype) : infer_ins
   | ResumeThrow (x, y, xys) ->
     let ut = cont_type c x in
     let (_ts1, ts2) = functype_of_conttype c ut x.at in
-    let tag = tag c y in
-    let (ts0, _) = functype_of_tagtype c tag y.at in
+    let ts0 = exception_tag_params c y in
     check_resume_table c ts2 xys e.at;
     (ts0 @ [RefT (Null, UseHT (Def (type_ c x)))]) --> ts2, []
 
@@ -704,10 +712,7 @@ let rec check_instr (c : context) (e : instr) (s : infer_resulttype) : infer_ins
      (ts11' @ [RefT (Null, UseHT (Def (type_ c x)))]) --> ts21, []
 
   | Throw x ->
-    let TagT ut = tag c x in
-    let dt = deftype_of_typeuse ut in
-    let (ts1, _ts2) = functype_of_comptype (expand_deftype dt) in
-    ts1 -->... [], []
+    exception_tag_params c x -->... [], []
 
   | ThrowRef ->
     [RefT (Null, ExnHT)] -->... [], []
@@ -1111,14 +1116,10 @@ and check_catch (c : context) (cc : catch) (ts : valtype list) at =
   let match_target = match_result_type "label" "catch handler" in
   match cc.it with
   | Catch (x1, x2) ->
-    let TagT ut = tag c x1 in
-    let dt = deftype_of_typeuse ut in
-    let (ts1, _ts2) = functype_of_comptype (expand_deftype dt) in
+    let ts1 = exception_tag_params c x1 in
     match_target c ts1 (label c x2) cc.at
   | CatchRef (x1, x2) ->
-    let TagT ut = tag c x1 in
-    let dt = deftype_of_typeuse ut in
-    let (ts1, ts2) = functype_of_comptype (expand_deftype dt) in
+    let ts1 = exception_tag_params c x1 in
     match_target c (ts1 @ [RefT (NoNull, ExnHT)]) (label c x2) cc.at
   | CatchAll x ->
     match_target c [] (label c x) cc.at
