@@ -9,20 +9,21 @@ A fiber represents an independently executing coroutine. A fiber is statically t
 - **Resume Type** (`$t1*`): The types of the arguments provided to the fiber when it is resumed.
 - **Suspend Type** (`$t2*`): The types of the values the fiber generates when it suspends execution and yields control.
 
-In WebAssembly syntax, a fiber type can be defined as:
+In WebAssembly syntax, a fiber type names a function type, whose parameters are the resume types and whose results are the suspend types:
 ```wasm
-(type $F (fiber (param $t1...) (result $t2...)))
+(type $ft (func (param $t1...) (result $t2...)))
+(type $F (fiber $ft))
 ```
 
 ### 2. Creating Fibers (`fiber.new`)
 Fibers are instantiated from functions. A new instruction, `fiber.new`, creates a reified fiber.
 
 ```wasm
-fiber.new $func_index
+fiber.new $F $func_index
 ```
 
 **Semantics:**
-- The target function must have a signature that matches `[ (ref $F), $prefix_args..., $t1... ] -> []`, where `$t1...` are the resume arguments of the fiber type. *(Note: The function must not return any values. When a fiber completes by returning, control falls through to the instruction after `fiber.resume` with an empty stack contribution from the fiber.)*
+- The target function must have a signature that matches `[ (ref $F), $prefix_args..., $t1... ] -> [$t2...]`, where `$t1...` are the resume arguments of the fiber type and `$t2...` its suspend types. *(Note: a fiber's suspend types are also its return types. When a fiber completes by returning, its results are pushed at the instruction after `fiber.resume`, which is the same shape the suspension block receives, so a resumer that does not need to tell the two cases apart need not branch on them.)*
 - `fiber.new` consumes `$prefix_args...` from the current stack. 
 - It creates the new fiber and pushes its reference `(ref $F)` onto the stack.
 - The new fiber's reference `(ref $F)` is automatically prepended to the user-supplied `$prefix_args...`, binding all of them to the function. 
@@ -33,8 +34,8 @@ The `fiber.resume` instruction transfers control to a fiber. It is designed to i
 
 ```wasm
 block $suspend_handler (result $suspend_args...)
-  ;; Stack contains: [ ... $resume_args..., (ref $F) ]
-  fiber.resume $suspend_handler
+  ;; Stack contains: [ ... (ref $F), $resume_args... ]
+  fiber.resume $F $suspend_handler
   
   ;; Execution continues here if the fiber RETURNS (finishes execution)
 end
@@ -43,9 +44,9 @@ end
 ```
 
 **Semantics:**
-- `fiber.resume` consumes the resume arguments (`$t1...`) and a reference to the fiber (`ref $F`) from the stack.
+- `fiber.resume` consumes a reference to the fiber (`ref $F`) and, above it, the resume arguments (`$t1...`). *(Note: the fiber reference sits below the resume arguments here, and above the yielded values in `fiber.suspend`. The two are deliberately not symmetric: `fiber.resume` hands its operands to the fiber named beneath them, whereas `fiber.suspend` hands its operands to the resumer and names a fiber only to say how far up the chain to suspend.)*
 - Control is transferred to the fiber.
-- **Return:** If the fiber completes its execution (returns from its base function), control returns to the instruction *immediately following* `fiber.resume`.
+- **Return:** If the fiber completes its execution (returns from its base function), control returns to the instruction *immediately following* `fiber.resume`, and the fiber's results (`$t2...`) are pushed onto the stack.
 - **Suspend:** If the fiber suspends, control breaks to the block specified by the label (`$suspend_handler`). The values provided by the suspend instruction (`$suspend_args...`) are pushed onto the stack. *(Note: In this stacked design, when a fiber suspends, it may be a nested fiber suspending to a distant ancestor. Control always returns to the resumer of the target fiber. Since that resumer knows which fiber it explicitly resumed, there is no ambiguity about which fiber's suspension block was triggered, even if the suspension was initiated by a deeply nested child).*
 
 ### 4. Suspending Fibers (`fiber.suspend`)
@@ -53,7 +54,7 @@ The `fiber.suspend` instruction allows a fiber to pause its execution and yield 
 
 ```wasm
 ;; Stack contains: [ ... $suspend_args..., (ref $F) ]
-fiber.suspend
+fiber.suspend $F
 ```
 
 **Semantics:**
@@ -71,11 +72,12 @@ Here is how a simple generator (yielding integers) would look under this design.
 
 ```wasm
 ;; Fiber type: takes no resume args, yields only an i32
-(type $GenFiber (fiber (param) (result i32)))
+(type $gen_ft (func (result i32)))
+(type $GenFiber (fiber $gen_ft))
 
 ;; The generator function
 ;; $self is automatically prepended by fiber.new, followed by the prefixed $state
-(func $gen_func (param $self (ref $GenFiber)) (param $state i32)
+(func $gen_func (param $self (ref $GenFiber)) (param $state i32) (result i32)
   loop $l
     ;; Calculate next value (e.g., state + 1)
     ...
@@ -83,7 +85,7 @@ Here is how a simple generator (yielding integers) would look under this design.
     ;; Suspend, yielding the value
     ;; Stack: [ $value, (ref $GenFiber) ]
     local.get $self
-    fiber.suspend
+    fiber.suspend $GenFiber
     
     br $l
   end
@@ -95,16 +97,17 @@ Here is how a simple generator (yielding integers) would look under this design.
   ;; Prefix the initial state (0) and create the fiber.
   ;; The new fiber's ref is automatically prepended as the first argument to $gen_func.
   i32.const 0
-  fiber.new $gen_func
+  fiber.new $GenFiber $gen_func
   local.set $f
   
   loop $consume_loop
     block $suspend_handler (result i32)
       ;; Push fiber ref and resume
       local.get $f
-      fiber.resume $suspend_handler
+      fiber.resume $GenFiber $suspend_handler
       
-      ;; If we reach here, the generator returned (finished)
+      ;; If we reach here, the generator returned (finished), and its
+      ;; result i32 is on the stack, the same shape a suspension leaves.
       return
     end
     
@@ -126,12 +129,13 @@ In more advanced scenarios, a generator might not only yield values but also rec
 
 ```wasm
 ;; Fiber type: takes an f32 on resume, yields an i32
-(type $EchoGenFiber (fiber (param f32) (result i32)))
+(type $echo_gen_ft (func (param f32) (result i32)))
+(type $EchoGenFiber (fiber $echo_gen_ft))
 
 ;; The generator function
 ;; $self is automatically prepended by fiber.new, followed by the prefixed $state
 ;; $first_resume_val is provided by the very first fiber.resume
-(func $echo_gen_func (param $self (ref $EchoGenFiber)) (param $state i32) (param $first_resume_val f32)
+(func $echo_gen_func (param $self (ref $EchoGenFiber)) (param $state i32) (param $first_resume_val f32) (result i32)
   (local $resume_val f32)
   (local.set $resume_val (local.get $first_resume_val))
   
@@ -142,7 +146,7 @@ In more advanced scenarios, a generator might not only yield values but also rec
     ;; Suspend, yielding our state
     local.get $state
     local.get $self
-    fiber.suspend
+    fiber.suspend $EchoGenFiber
     
     ;; Upon resumption, the new resume argument (f32) is left on the stack
     local.set $resume_val
@@ -158,7 +162,8 @@ This example demonstrates how to implement cooperative task scheduling. The sche
 
 ```wasm
 ;; Fiber type for tasks: no resume args, yields no args when suspended.
-(type $TaskFiber (fiber (param) (result)))
+(type $task_ft (func))
+(type $TaskFiber (fiber $task_ft))
 
 (module $scheduler
   ;; A simple queue for tasks
@@ -185,7 +190,7 @@ This example demonstrates how to implement cooperative task scheduling. The sche
       (block $on_yield
         ;; Push the fiber reference to resume
         (local.get $next_task)
-        (fiber.resume $on_yield)
+        (fiber.resume $TaskFiber $on_yield)
         
         ;; If the task returns, it has completed execution.
         ;; We loop around to pick the next task.
@@ -208,7 +213,7 @@ This example demonstrates how to implement cooperative task scheduling. The sche
     ...
     ;; Yield execution back to the scheduler
     local.get $self
-    fiber.suspend
+    fiber.suspend $TaskFiber
     
     ...
   )
@@ -230,18 +235,20 @@ It also demonstrates **bidirectional communication**: the Task can resume the Ge
 ;; 0: CONTINUE, 1: CANCEL
 
 ;; Fiber type for the Scheduler (handles tasks that might yield Ie /O events)
-(type $TaskFiber (fiber (param i32) (result i32))) 
+(type $task_io_ft (func (param i32) (result i32)))
+(type $TaskFiber (fiber $task_io_ft)) 
 
 ;; Fiber type for the Generator (yields values to the task)
 ;; Resume: 0 (CONTINUE) or 1 (CANCEL). Result: yielded i32 value.
-(type $GenFiber (fiber (param i32) (result i32)))
+(type $gen_cmd_ft (func (param i32) (result i32)))
+(type $GenFiber (fiber $gen_cmd_ft))
 
 (module $heterogeneous_example
   ;; ... Scheduler state (queue, event loop) ...
 
   ;; The Generator function
   ;; $initial_cmd is provided by the very first fiber.resume
-  (func $gen_func (param $gen_self (ref $GenFiber)) (param $task_self (ref $TaskFiber)) (param $initial_cmd i32)
+  (func $gen_func (param $gen_self (ref $GenFiber)) (param $task_self (ref $TaskFiber)) (param $initial_cmd i32) (result i32)
     (local $i i32)
     (local $cmd i32)
     (local.set $cmd (local.get $initial_cmd))
@@ -249,22 +256,22 @@ It also demonstrates **bidirectional communication**: the Task can resume the Ge
     (loop $l
       ;; Check if the driver requested cancellation (1 = CANCEL)
       (i32.eq (local.get $cmd) (i32.const 1))
-      (if (then return))
+      (if (then (return (i32.const -1)))) ;; -1 is the fiber's result on cancellation
 
       ;; 1. Standard local yield to the Task
       (local.get $i)
       (local.get $gen_self) ;; Target: the generator itself
-      fiber.suspend
+      fiber.suspend $GenFiber
       (local.set $cmd)      ;; Capture the command for the next iteration
 
       ;; Check again after resumption (1 = CANCEL)
       (i32.eq (local.get $cmd) (i32.const 1))
-      (if (then return))
+      (if (then (return (i32.const -1))))
 
       ;; 2. Deep suspension to the Scheduler for I/O
       (i32.const 100)        ;; Argument for scheduler (e.g., sleep duration)
       (local.get $task_self) ;; Target: the Scheduler's fiber
-      fiber.suspend
+      fiber.suspend $TaskFiber
       drop ;; Scheduler resume arguments (e.g. status) are ignored here for simplicity
 
       (local.set $i (i32.add (local.get $i) (i32.const 1)))
@@ -273,21 +280,22 @@ It also demonstrates **bidirectional communication**: the Task can resume the Ge
   )
 
   ;; The Task function
-  (func $task_entry (param $task_self (ref $TaskFiber)) (param $initial_resume i32)
+  (func $task_entry (param $task_self (ref $TaskFiber)) (param $initial_resume i32) (result i32)
     (local $gen (ref $GenFiber))
     (local $val i32)
     
     ;; Create the generator
     (local.get $task_self)
-    (fiber.new $gen_func)
+    (fiber.new $GenFiber $gen_func)
     (local.set $gen)
 
     (loop $consume
       (block $on_gen_yield (result i32)
         ;; Send CONTINUE (0) sentinel to request next value
-        (i32.const 0)
+        ;; The fiber reference goes below the resume arguments
         (local.get $gen)
-        (fiber.resume $on_gen_yield)
+        (i32.const 0)
+        (fiber.resume $GenFiber $on_gen_yield)
         
         ;; If the generator returns, the task is finished
         return
@@ -297,9 +305,9 @@ It also demonstrates **bidirectional communication**: the Task can resume the Ge
       ;; If we've seen enough values, cancel the generator (1 = CANCEL)
       (i32.gt_s (local.get $val) (i32.const 10))
       (if (then
-        (i32.const 1)
         (local.get $gen)
-        (fiber.resume $on_gen_yield) ;; This will cause $gen_func to return
+        (i32.const 1)
+        (fiber.resume $GenFiber $on_gen_yield) ;; This will cause $gen_func to return
         return
       ))
 
@@ -338,14 +346,15 @@ This section provides the formal validation and execution rules for the fiber-ba
 ### 1. Types
 
 #### Fiber Types
-A new heap type `fiber` is added to the set of heap types. A fiber type is defined by a pair of function signatures: the **resume signature** and the **suspend signature**.
+A new heap type `fiber` is added to the set of heap types. A fiber type names a function type, whose parameters form the **resume signature** and whose results form the **suspend signature**.
 
 ```
-fiber_type ::= fiber (param <valtype>*) (result <valtype>*)
+fiber_type ::= fiber <typeidx>
 ```
 
-- The `param` types (`t1*`) specify the arguments that must be provided when the fiber is resumed.
-- The `result` types (`t2*`) specify the values yielded by the fiber when it suspends.
+- The referenced type must be a function type. Its parameters (`t1*`) specify the arguments that must be provided when the fiber is resumed.
+- Its results (`t2*`) specify the values yielded by the fiber when it suspends, and are also the types it returns when it completes.
+- Naming the signature by index rather than writing it inline lets a fiber type appear in a recursion group alongside the types it mentions, gives it an encoding in the binary format, and matches `cont` in the typed-continuations proposal.
 
 #### Reference Types
 References to fibers are added as a new kind of reference type: `(ref $F)` or `(ref null $F)`, where `$F` is a fiber type.
@@ -358,7 +367,7 @@ Creates a new fiber of type `$F` from the function `$func_idx`.
 **Validation:**
 - Let `$F` be a fiber type with resume signature `[t1*] -> [t2*]`.
 - Let `$func` be the function at index `$func_idx`.
-- The type of `$func` must be `[(ref $F) tp* t1*] -> []`, where `tp*` are the prefix arguments.
+- The type of `$func` must be `[(ref $F) tp* t1*] -> [t2*]`, where `tp*` are the prefix arguments.
 - The instruction has type `[tp*] -> [(ref $F)]`.
 
 **Execution:**
@@ -375,34 +384,34 @@ Creates a new fiber of type `$F` from the function `$func_idx`.
   - and `E = _ (ref.fiber fa) v^n (invoke $func)`
 ```
 
-#### `fiber.resume $L`
-Resumes a suspended fiber. If the fiber suspends, control transfers to the block labeled by `$L`.
+#### `fiber.resume $F $L`
+Resumes a suspended fiber of type `$F`. If the fiber suspends, control transfers to the block labeled by `$L`.
 
 **Validation:**
-- Let `(ref $F)` be the type on top of the stack, where `$F` is a fiber type with resume signature `[t1*]` and suspend signature `[t2*]`.
-- The stack below it must match the resume signature `t1*`.
+- Let `$F` be a fiber type with resume signature `[t1*]` and suspend signature `[t2*]`.
+- The top of the stack must match the resume signature `t1*`, and beneath those values there must be a `(ref $F)`.
 - The label `$L` must have the type `[t2*]`.
-- The instruction has type `[t1* (ref $F)] -> []`.
+- The instruction has type `[(ref $F) t1*] -> [t2*]`.
 
 **Execution:**
-- Pop the fiber reference `f` and the resume arguments `v1*`.
+- Pop the resume arguments `v1*` and, beneath them, the fiber reference `f`.
 - If `f` is currently active (already running on some stack) or exhausted (has returned), trap.
 - Transfer control to the fiber `f`.
-- **On Return:** If the fiber completes its execution by returning from its entry function, control returns to the instruction immediately following the `fiber.resume`.
+- **On Return:** If the fiber completes its execution by returning from its entry function, control returns to the instruction immediately following the `fiber.resume`, and the fiber's results `v2*` are pushed onto the stack. These have the same types `t2*` as a suspension carries, so both paths leave the stack in the same shape.
 - **On Suspend:** If the fiber executes a `fiber.suspend`, control transfers back to the resumer by breaking to the label `$L`. The suspend values `v2*` are pushed onto the stack.
 
-#### `fiber.resume_throw $L $tag`
+#### `fiber.resume_throw $F $L $tag`
 Resumes a fiber by raising a specified exception at its current suspension point.
 
 **Validation:**
 - Let `$tag` be an exception tag with type `[te*] -> []`.
-- Let `(ref $F)` be the type on top of the stack, where `$F` is a fiber type with suspend signature `[t2*]`.
-- The stack below it must match the exception parameter types `te*`.
+- Let `$F` be a fiber type with suspend signature `[t2*]`.
+- The top of the stack must match the exception parameter types `te*`, and beneath those values there must be a `(ref $F)`.
 - The label `$L` must have the type `[t2*]`.
-- The instruction has type `[te* (ref $F)] -> []`.
+- The instruction has type `[(ref $F) te*] -> [t2*]`.
 
 **Execution:**
-- Pop the fiber reference `f` and the exception arguments `ve*`.
+- Pop the exception arguments `ve*` and, beneath them, the fiber reference `f`.
 - If `f` is active or exhausted, trap.
 - Resume fiber `f`, but instead of pushing resume arguments, immediately raise the exception `$tag` with values `ve*` at the fiber's current suspension point.
 - **On Return/Uncaught Exception:** If the exception is not caught within the fiber and causes it to terminate, or if the fiber subsequently returns, the behavior is as if the fiber returned (control falls through `fiber.resume_throw`).
@@ -410,47 +419,47 @@ Resumes a fiber by raising a specified exception at its current suspension point
 
 *Formal execution semantics:*
 ```
-* `S; F; (ref.null $F) (fiber.resume_throw $L $tag)  -->  S; F; trap`
+* `S; F; (ref.null $F) v^n (fiber.resume_throw $F $L $tag)  -->  S; F; trap`
 
-* `S; F; v^n (ref.fiber fa) (fiber.resume_throw $L $tag)  -->  S'; F; label{L} E[v^n throw $tag] end`
+* `S; F; (ref.fiber fa) v^n (fiber.resume_throw $F $L $tag)  -->  S'; F; label{L} E[v^n throw $tag] end`
   - iff `S.fibers[fa] = E`
   - and `S' = S with fibers[fa] = epsilon`
 ```
 
-#### `fiber.resume_throw_ref $L`
+#### `fiber.resume_throw_ref $F $L`
 Resumes a fiber by raising an existing exception (provided as an `exnref`) at its current suspension point.
 
 **Validation:**
-- Let `(ref $F)` be the type on top of the stack, where `$F` is a fiber type.
-- The type below it must be `exnref`.
+- Let `$F` be a fiber type with suspend signature `[t2*]`.
+- The top of the stack must be an `exnref`, and beneath it there must be a `(ref $F)`.
 - The label `$L` must have the type `[t2*]`.
-- The instruction has type `[exnref (ref $F)] -> []`.
+- The instruction has type `[(ref $F) exnref] -> [t2*]`.
 
 **Execution:**
-- Pop the fiber reference `f` and the exception reference `e`.
+- Pop the exception reference `e` and, beneath it, the fiber reference `f`.
 - If `f` is active or exhausted, trap.
 - Resume fiber `f` and raise the exception `e` at its current suspension point.
 - Unwinding and suspension behavior is identical to `fiber.resume_throw`.
 
 *Formal execution semantics:*
 ```
-* `S; F; (ref.null exn) (ref.fiber fa) (fiber.resume_throw_ref $L)  -->  S; F; trap`
+* `S; F; (ref.fiber fa) (ref.null exn) (fiber.resume_throw_ref $F $L)  -->  S; F; trap`
 
-* `S; F; (ref.null $F) (fiber.resume_throw_ref $L)  -->  S; F; trap`
+* `S; F; (ref.null $F) (ref.exn ea) (fiber.resume_throw_ref $F $L)  -->  S; F; trap`
 
-* `S; F; (ref.exn ea) (ref.fiber fa) (fiber.resume_throw_ref $L)  -->  S'; F; label{L} E[(ref.exn ea) throw_ref] end`
+* `S; F; (ref.fiber fa) (ref.exn ea) (fiber.resume_throw_ref $F $L)  -->  S'; F; label{L} E[(ref.exn ea) throw_ref] end`
   - iff `S.fibers[fa] = E`
   - and `S' = S with fibers[fa] = epsilon`
 ```
 
 ---
 
-#### `fiber.suspend`
+#### `fiber.suspend $F`
 Suspends the currently executing fiber and yields values to its resumer.
 
 **Validation:**
-- The instruction takes a fiber reference `(ref $F)` from the top of the stack.
 - Let `$F` be a fiber type with resume signature `[t1*]` and suspend signature `[t2*]`.
+- The instruction takes a `(ref $F)` from the top of the stack. Unlike the resuming instructions, the fiber reference sits *above* the values, because those values go to the resumer rather than to the named fiber, which only says how far up the chain to suspend.
 - The stack below the fiber reference must match the suspend signature `t2*`.
 - The instruction has type `[t2* (ref $F)] -> [t1*]`.
 - *(Note: Statically, this instruction is only valid if it is reachable within a fiber context that can provide resume arguments of type `t1*`).*
@@ -471,12 +480,12 @@ Suspends the currently executing fiber and yields values to its resumer.
 
 *Formal execution semantics:*
 ```
-* `S; F; label{L} E[v^m (ref.fiber fa) fiber.suspend] end  -->  S'; F; v^m (br $L)`
+* `S; F; label{L} E[v^m (ref.fiber fa) (fiber.suspend $F)] end  -->  S'; F; v^m (br $L)`
   - iff `fa` is in the dynamic chain of active fibers.
   - and `S'` is `S` updated such that all fibers in the chain from the current one up to `fa` are suspended (their current execution states are captured).
   - and `label{L}` is the label associated with the `fiber.resume` that activated `fa`.
 
-* `S; F; label{L} E[v^m (ref.fiber fa) fiber.suspend] end  -->  S; F; trap`
+* `S; F; label{L} E[v^m (ref.fiber fa) (fiber.suspend $F)] end  -->  S; F; trap`
   - iff `fa` is not in the dynamic chain of active fibers.
 ```
 
