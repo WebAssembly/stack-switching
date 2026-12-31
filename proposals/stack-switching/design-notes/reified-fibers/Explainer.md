@@ -386,7 +386,8 @@ Resumes a suspended fiber. If the fiber suspends, control transfers to the block
 
 **Execution:**
 - Pop the fiber reference `f` and the resume arguments `v1*`.
-- If `f` is currently active (already running on some stack) or exhausted (has returned), trap.
+- If `f` has a **resume parent**, trap. A fiber has no resume parent when it has just been created, or when it is the target of a suspension that detached it (see `fiber.suspend`); in every other case it has one. This covers a fiber that is currently running, a fiber that is the resume parent of a running fiber, and every member of a suspended chain other than that chain's target.
+- If `f` is exhausted (it has returned, or it has trapped), trap.
 - Transfer control to the fiber `f`.
 - **On Return:** If the fiber completes its execution by returning from its entry function, control returns to the instruction immediately following the `fiber.resume`.
 - **On Suspend:** If the fiber executes a `fiber.suspend`, control transfers back to the resumer by breaking to the label `$L`. The suspend values `v2*` are pushed onto the stack.
@@ -462,10 +463,12 @@ Suspends the currently executing fiber and yields values to its resumer.
 - This process repeats until either `f` is found or the end of the chain is reached (i.e., there is no resume parent).
 - **If `f` is found:**
     - The current execution context is paused.
-    - All fibers in the chain between the current fiber and `f` (inclusive) are suspended.
+    - All fibers in the chain from the current fiber up to and including `f` are suspended. The current fiber, the one that executed `fiber.suspend`, is called the **head** of that chain.
+    - The chain is detached from `f`'s resume parent, so that `f` becomes the only member of the chain that may be resumed (see `fiber.resume`).
     - Control is transferred back to the **resumer of `f`** (breaking to the label `$L` specified in the `fiber.resume $L` call that most recently activated `f`).
     - The suspend values `v2*` are pushed onto the resumer's stack.
-    - When `f` is subsequently resumed, execution continues immediately after its suspension point. If `f` was the fiber that initiated the suspension via `fiber.suspend`, the resume arguments `v1*` are pushed onto its stack.
+    - When `f` is subsequently resumed, the chain is re-attached and execution continues in the **head**, immediately after the `fiber.suspend` that suspended the chain. It does not continue in `f`, unless `f` is itself the head. Fibers strictly between the head and `f` resume where they were, inside the `fiber.resume` that activated the fiber below them.
+    - The resume arguments `v1*` are pushed onto the **head's** stack, as the results of that `fiber.suspend`. Their types are `f`'s resume types `t1*`, taken from the `$F` of both the `fiber.suspend` that named `f` and the `fiber.resume` that resumed it. The head's own fiber type does not enter into this, so a chain whose fibers have different types is well typed.
 - **If `f` is not found:**
     - The instruction traps.
 
@@ -496,6 +499,8 @@ This design was chosen to provide greater expressivity:
 
 While this introduces a search during suspension, the depth of the fiber stack is typically small in practice, keeping the overhead minimal while significantly improving developer ergonomics and system modularity.
 
+Note what an engine must be able to do when such a chain is resumed: given the target of the suspension, reach the head of the chain that suspended with it. The "resume parent" links run from head towards target, so following them is not enough on its own. An implementation needs either a pointer in the other direction, recorded when the chain suspends, or a search of its live fibers. Recording it on the target is cheap, since a detached target has no resume parent to store.
+
 ## Design Consideration: Omission of `fiber.bind`
 
 The original continuation proposal includes a `cont.bind` instruction, which allows for the partial application of resume arguments to a suspended continuation, creating a new continuation with a modified signature. 
@@ -509,6 +514,8 @@ Instead, partial application is supported statically only at fiber creation time
 ## Trap Handling
 
 If a fiber traps during its execution, the trap propagates transparently to its resumer. From the perspective of the WebAssembly runtime and the parent executing context, it is as though the `fiber.resume` instruction itself trapped. This ensures that trap handling and unwinding semantics remain consistent and predictable across fiber boundaries.
+
+Note that being suspended is not on its own enough to make a fiber resumable. When a nested fiber suspends to a distant ancestor, every fiber in the detached chain is suspended, but only the ancestor named as the suspension target may be resumed; resuming any other member of the chain traps. This is why `fiber.resume`'s condition is stated in terms of the resume parent rather than in terms of a state.
 
 ---
 
